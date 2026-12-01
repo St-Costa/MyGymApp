@@ -226,10 +226,10 @@ fun StrengthExerciseScreen(
                             "Match ${hint.oldExerciseName}: " +
                                 "${hint.setCount} x ${hint.repsMid} @ " +
                                 "${formatWeight(hint.suggestedWeightKg)} kg " +
-                                "= ${formatWeight(hint.targetPerSetTonnage)} kg/set"
+                                "= ${formatTonnage(hint.targetPerSetTonnage)} kg/set"
                         } else {
                             "To match ${hint.oldExerciseName}: " +
-                                "= ${formatWeight(hint.targetPerSetTonnage)} kg/set"
+                                "= ${formatTonnage(hint.targetPerSetTonnage)} kg/set"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.secondary,
@@ -328,6 +328,13 @@ fun StrengthExerciseScreen(
 /** "80" for whole kilos, "82.5" for fractional — avoids a redundant ".0". */
 private fun formatWeight(weight: Double): String =
     if (weight == weight.toLong().toDouble()) weight.toLong().toString() else weight.toString()
+
+/**
+ * Whole-kg display for the post-switch per-set tonnage target: the average over the
+ * replaced exercise's previous sets is often a repeating decimal (e.g. 555.8333…),
+ * useless on the gym floor — round to the nearest kilo.
+ */
+private fun formatTonnage(tonnage: Double): String = Math.round(tonnage).toString()
 
 /**
  * Body weight for a bodyweight-exercise PR badge, rounded to the nearest whole kg — a
