@@ -144,4 +144,45 @@ class StrengthSetOpsTest {
     fun `no clicks means no performed sets`() {
         assertTrue(listOf(set(), set()).touchedStrengthIndices().isEmpty())
     }
+
+    // ─── resolveSetPrefill (post-switch hint as grey proposal) ───
+
+    @Test
+    fun `hint fills zeros grey when no history exists`() {
+        // Switched to a bodyweight exercise with no like-with-like history: the hint's
+        // repsMid becomes the proposal, untouched and unmodified (grey).
+        val result = resolveSetPrefill(
+            curr = null,
+            prev = null,
+            hintReps = 12,
+            hintWeight = null,
+        )
+        assertEquals(12, result.reps)
+        assertEquals(0.0, result.weight, 0.0)
+        assertEquals(12, result.previousReps)
+        assertFalse(result.repsModified)
+        assertFalse(result.weightModified)
+        assertFalse(result.repsTouched)
+    }
+
+    @Test
+    fun `hint weight prefills manual load`() {
+        val result = resolveSetPrefill(curr = null, prev = null, hintReps = 10, hintWeight = 42.5)
+        assertEquals(10, result.reps)
+        assertEquals(42.5, result.weight, 0.0)
+        assertFalse(result.repsModified)
+        assertFalse(result.weightModified)
+    }
+
+    @Test
+    fun `previous wins over hint and current wins over both`() {
+        val prev = com.mygymapp.data.model.ExerciseSet.Strength(reps = 8, weight = 50.0)
+        val curr = com.mygymapp.data.model.ExerciseSet.Strength(reps = 9, weight = 50.0)
+        val fromPrev = resolveSetPrefill(curr = null, prev = prev, hintReps = 12, hintWeight = 42.5)
+        assertEquals(8, fromPrev.reps)
+        assertEquals(50.0, fromPrev.weight, 0.0)
+        val fromCurr = resolveSetPrefill(curr = curr, prev = prev, hintReps = 12, hintWeight = 42.5)
+        assertEquals(9, fromCurr.reps)
+        assertTrue(fromCurr.repsModified)
+    }
 }

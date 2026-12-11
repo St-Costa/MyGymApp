@@ -206,27 +206,83 @@ class StrengthExerciseViewModel @Inject constructor(
             val repMin = routineExercise?.repRangeMin ?: 0
             val repMax = routineExercise?.repRangeMax ?: 0
 
+            // Post-switch equivalence: this slot replaced another exercise — show the load
+            // needed per set to match what the replaced exercise did last time. Target =
+            // replaced exercise's previous per-set tonnage (like-with-like on slot context
+            // and weighting approach, same rule as the pre-fill). The free variable depends
+            // on the NEW exercise's load mode: manual load fixes reps at the middle of its
+            // own rep range (`midReps()`, falling back to the replaced average when unset)
+            // and solves for the weight; bodyweight fixes the weight (bwLoadPercent% of the
+            // latest weigh-in, same materialization as completion) and solves for the reps —
+            // the lifter sees exactly how many reps at their body weight match the tonnage.
+            // Assisted loads get the target with no suggestion (the machine offset is a
+            // setting, not a load to solve for).
+            // Computed BEFORE the set rows so a NEW exercise with no like-with-like history
+            // (all-zero pre-fill) inherits the hint as a grey proposal instead of 0s —
+            // same touch-to-confirm semantics as any pre-fill.
+            val equivalenceHint = workoutExercise?.substitutedFor?.let { oldId ->
+                val oldExercise = exerciseRepository.getById(oldId)
+                val oldPrev = oldExercise?.let {
+                    workoutRepository.getExerciseStats(oldId).forContext(slotContext)
+                        ?.previousSetsFor(it.loadMode)
+                }.orEmpty().filter { it.reps > 0 && it.weight > 0.0 }
+                if (oldPrev.isEmpty()) null else {
+                    val perSet = oldPrev.sumOf { it.reps * it.weight } / oldPrev.size
+                    val fallbackReps = oldPrev.sumOf { it.reps } / oldPrev.size
+                    val repsMid = midReps(
+                        exercise.defaultRepRangeMin,
+                        exercise.defaultRepRangeMax,
+                        fallbackReps,
+                    )
+                    val suggestedWeightKg =
+                        if (exercise.loadMode == LoadMode.MANUAL) {
+                            weightForSameTonnage(perSet, repsMid)
+                        } else {
+                            null
+                        }
+                    val suggestedReps =
+                        if (exercise.loadMode == LoadMode.BODYWEIGHT) {
+                            val latestWeight = scaleHistoryRepository.getLatestWeightOnOrBefore(
+                                java.time.LocalDate.now(),
+                            )
+                            repsForSameTonnage(
+                                perSet,
+                                materializeBodyweightWeight(exercise.bwLoadPercent, latestWeight),
+                            )
+                        } else {
+                            null
+                        }
+                    SwitchEquivalenceHint(
+                        oldExerciseName = oldExercise?.name ?: "?",
+                        setCount = setCount,
+                        repsMid = repsMid,
+                        targetPerSetTonnage = perSet,
+                        suggestedWeightKg = suggestedWeightKg,
+                        suggestedReps = suggestedReps,
+                    )
+                }
+            }
+
             // Use current session's in-progress values if available, else fall back to previous.
             // Checked per-set (not per-exercise): filling in set 1 shouldn't make sets 2-3 lose
             // their previous-session inheritance and drop to 0 while the lifter hasn't reached them yet.
+            // Last resort is the post-switch equivalence hint (a NEW exercise with no
+            // like-with-like history): its repsMid (and suggested weight for manual load)
+            // become the grey proposal so the rows never open on 0s after a switch.
             val currentSets = workoutExercise?.sets?.filterIsInstance<ExerciseSet.Strength>() ?: emptyList()
 
             // For sets beyond what the previous session recorded, fall back to the last
             // non-zero previous set so extra sets still inherit a sensible default.
             val lastMeaningfulPrev = previousSets.lastOrNull { it.reps > 0 || it.weight > 0.0 }
 
+            val hintReps = equivalenceHint?.suggestedReps ?: equivalenceHint?.repsMid
+            val hintWeight = equivalenceHint?.suggestedWeightKg
+
             val sets = (0 until setCount).map { i ->
                 val prev = previousSets.getOrNull(i) ?: lastMeaningfulPrev
                 val currCandidate = currentSets.getOrNull(i)
                 val curr = currCandidate?.takeIf { it.reps > 0 || it.weight > 0.0 }
-                StrengthSetUi(
-                    reps = curr?.reps ?: prev?.reps ?: 0,
-                    weight = curr?.weight ?: prev?.weight ?: 0.0,
-                    previousReps = prev?.reps ?: 0,
-                    previousWeight = prev?.weight ?: 0.0,
-                    repsModified = curr != null && curr.reps != (prev?.reps ?: 0),
-                    weightModified = curr != null && curr.weight != (prev?.weight ?: 0.0),
-                )
+                resolveSetPrefill(curr, prev, hintReps, hintWeight)
             }
 
             // Process-death restore: keystrokes newer than the last disk save survive in
@@ -284,42 +340,6 @@ class StrengthExerciseViewModel @Inject constructor(
             // reaches this screen) that hasn't recorded anything yet, matching
             // WorkoutExercise.isSwitchEligible().
             val switchEligible = workoutExercise?.isSwitchEligible() == true && !isWarmup
-
-            // Post-switch equivalence: this slot replaced another exercise — show the load
-            // needed per set to match what the replaced exercise did last time. Target =
-            // replaced exercise's previous per-set tonnage (like-with-like on slot context
-            // and weighting approach, same rule as the pre-fill); reps = middle of the NEW
-            // exercise's own rep range (its defaults — it has no routine entry to read a
-            // range from); weight = load reaching that tonnage in those reps. Bodyweight /
-            // assisted loads aren't free weights, so they get the target with no suggestion.
-            val equivalenceHint = workoutExercise?.substitutedFor?.let { oldId ->
-                val oldExercise = exerciseRepository.getById(oldId)
-                val oldPrev = oldExercise?.let {
-                    workoutRepository.getExerciseStats(oldId).forContext(slotContext)
-                        ?.previousSetsFor(it.loadMode)
-                }.orEmpty().filter { it.reps > 0 && it.weight > 0.0 }
-                if (oldPrev.isEmpty()) null else {
-                    val perSet = oldPrev.sumOf { it.reps * it.weight } / oldPrev.size
-                    val fallbackReps = oldPrev.sumOf { it.reps } / oldPrev.size
-                    val repsMid = midReps(
-                        exercise.defaultRepRangeMin,
-                        exercise.defaultRepRangeMax,
-                        fallbackReps,
-                    )
-                    SwitchEquivalenceHint(
-                        oldExerciseName = oldExercise?.name ?: "?",
-                        setCount = setCount,
-                        repsMid = repsMid,
-                        targetPerSetTonnage = perSet,
-                        suggestedWeightKg =
-                            if (exercise.loadMode == LoadMode.MANUAL) {
-                                weightForSameTonnage(perSet, repsMid)
-                            } else {
-                                null
-                            },
-                    )
-                }
-            }
 
             _uiState.value = StrengthExerciseUiState(
                 exercise = exercise,
@@ -799,7 +819,10 @@ internal fun applyStrengthDraft(
  * Post-switch tonnage equivalence: the load needed per set on the NEW exercise to match
  * what the replaced exercise did last time. [repsMid] is the middle of the new exercise's
  * rep range; [suggestedWeightKg] the free-weight load reaching [targetPerSetTonnage] in
- * those reps (null for bodyweight/assisted loads, where the target alone is shown).
+ * those reps (manual load only, null otherwise); [suggestedReps] the reps reaching
+ * [targetPerSetTonnage] at the lifter's materialized body weight (bodyweight only, null
+ * when there is no weigh-in to materialize from or the load isn't bodyweight — callers
+ * then fall back to [repsMid]).
  */
 data class SwitchEquivalenceHint(
     val oldExerciseName: String,
@@ -807,6 +830,7 @@ data class SwitchEquivalenceHint(
     val repsMid: Int,
     val targetPerSetTonnage: Double,
     val suggestedWeightKg: Double?,
+    val suggestedReps: Int? = null,
 )
 
 /**
@@ -816,4 +840,29 @@ data class SwitchEquivalenceHint(
 internal fun midReps(repMin: Int, repMax: Int, fallback: Int): Int {
     val mid = if (repMin > 0 && repMax > 0) (repMin + repMax) / 2 else 0
     return mid.takeIf { it > 0 } ?: fallback.coerceAtLeast(1)
+}
+
+/**
+ * Per-set pre-fill resolution: in-progress session data wins, then like-with-like
+ * previous, then the post-switch equivalence hint (a NEW exercise with no history
+ * inherits the hint's repsMid / suggested weight as a grey proposal instead of 0s),
+ * then zero. Untouched either way — the lifter confirms with a touch, same as any
+ * pre-fill, so a zero-touch visit still closes as skipped. Pure, unit-tested.
+ */
+internal fun resolveSetPrefill(
+    curr: ExerciseSet.Strength?,
+    prev: ExerciseSet.Strength?,
+    hintReps: Int?,
+    hintWeight: Double?,
+): StrengthSetUi {
+    val baseReps = prev?.reps ?: hintReps ?: 0
+    val baseWeight = prev?.weight ?: hintWeight ?: 0.0
+    return StrengthSetUi(
+        reps = curr?.reps ?: baseReps,
+        weight = curr?.weight ?: baseWeight,
+        previousReps = baseReps,
+        previousWeight = baseWeight,
+        repsModified = curr != null && curr.reps != baseReps,
+        weightModified = curr != null && curr.weight != baseWeight,
+    )
 }

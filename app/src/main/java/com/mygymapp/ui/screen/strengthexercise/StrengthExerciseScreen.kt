@@ -229,7 +229,8 @@ fun StrengthExerciseScreen(
                                 "= ${formatTonnage(hint.targetPerSetTonnage)} kg/set"
                         } else {
                             "To match ${hint.oldExerciseName}: " +
-                                "= ${formatTonnage(hint.targetPerSetTonnage)} kg/set"
+                                "${hint.setCount} x ${hint.suggestedReps ?: hint.repsMid} = " +
+                                "${formatTonnage(hint.targetPerSetTonnage)} kg/set"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.secondary,

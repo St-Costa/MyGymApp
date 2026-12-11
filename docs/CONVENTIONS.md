@@ -613,9 +613,15 @@ screen shows how to match the replaced exercise: target = its previous per-set t
 the middle of the NEW exercise's own `defaultRepRangeMin/Max` (`midReps()`, falling back
 to the replaced average when unset), weight = `weightForSameTonnage()` rounded **up** to
 the nearest 0.5 kg — pure in `TonnageMath.kt`, tested in `TonnageMathTest`. For
-bodyweight/assisted loads (not free weights) the banner shows the target alone with no
-suggestion. No history on the replaced side = no banner (the active-routine
-"Sostituito: …" row already covers that case).
+bodyweight the banner shows `setCount x suggestedReps = target`, where suggestedReps =
+`repsForSameTonnage()` at the materialized body weight (bwLoadPercent% of the latest
+weigh-in, same materialization as completion — no weigh-in falls back to repsMid); assisted
+loads show `setCount x repsMid = target` with no suggestion. No history on the replaced
+side = no banner (the active-routine "Sostituito: …" row already covers that case).
+The hint also seeds the set rows: a NEW exercise with no like-with-like history inherits
+the hint (`suggestedReps ?: repsMid`, plus the suggested weight for manual load) as a grey
+untouched proposal via `resolveSetPrefill()` instead of opening on 0s — previous still
+wins over the hint, in-progress session data over both.
 
 **Switch + complete nella stessa navigazione — i due result arrivano insieme.** Quando il
 lifter completa un esercizio *appena sostituito* senza ripassare dalla lista, al pop finale
