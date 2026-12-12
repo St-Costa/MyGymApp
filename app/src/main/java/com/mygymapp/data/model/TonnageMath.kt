@@ -71,6 +71,10 @@ fun List<ExerciseSet.Strength>.bestEstimated1RM(): Double? =
     filter { it.reps > 0 && it.weight > 0 }
         .maxOfOrNull { estimate1RM(it.weight, it.reps) }
 
+/** Last usable set, in recorded order, for a replacement exercise's equivalence target. */
+fun List<ExerciseSet.Strength>.lastTonnageSet(): ExerciseSet.Strength? =
+    lastOrNull { it.reps > 0 && it.weight > 0.0 }
+
 /**
  * Materialized `weight` for one assisted-machine set: [bodyWeightKg] minus [assistOffsetKg] (the
  * number set on the assist machine — more assistance selected means *less* real load), rounded

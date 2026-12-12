@@ -121,6 +121,7 @@ class PolarManager @Inject constructor(
     private val ecgAnalyzer: EcgAnalyzer,
     private val appLogger: AppLogger,
     private val readinessRepository: ReadinessRepository,
+    private val repoLedgerRepository: com.mygymapp.data.sync.RepoLedgerRepository,
     private val readinessLedgerRepository: com.mygymapp.data.sync.ReadinessLedgerRepository,
     private val syncConfigRepository: SyncConfigRepository,
     private val knownPolarDeviceRepository: KnownPolarDeviceRepository,
@@ -416,12 +417,9 @@ class PolarManager @Inject constructor(
     private var readinessMinHr = 200
     // BPM trace for the readiness measurement's sparkline — see ReadinessResult.bpmTrace.
     private val readinessBpmTrace = mutableListOf<Int>()
-    // Sleep-quality rating (1..5) the user tapped before/during the countdown, waiting to
-    // be folded into finishReadinessMeasurement()'s save(). Once today's measurement is on
-    // disk this is no longer consulted — setSleepQuality() patches the file directly and
-    // resets this to null. @Volatile: written from the UI thread, read on readinessScope.
+    // Prevent a delayed disk refresh from overwriting a newer user selection.
     @Volatile
-    private var pendingSleepQuality: Int? = null
+    private var sleepQualityRevision = 0L
 
     // Recovery tracking
     private var peakHrAfterSet: Int = 0
@@ -1711,7 +1709,7 @@ class PolarManager @Inject constructor(
                 _vo2max.value = today.vo2max.takeIf { it > 0 }
                 restingHr = today.restingHr.takeIf { it > 0 } ?: restingHr
                 lowestObservedHr = today.restingHr.takeIf { it > 0 } ?: lowestObservedHr
-                _readinessResult.value = _readinessResult.value.copy(sleepQuality = today.sleepQuality)
+                _readinessResult.value = _readinessResult.value.copy(sleepQuality = readinessRepository.getSleepQuality())
                 // Nothing to measure — park the strap instead of streaming HR idle.
                 enterHrStandby()
                 return@launch
@@ -1720,6 +1718,7 @@ class PolarManager @Inject constructor(
                 Log.d(TAG, "Skipping auto readiness measurement: after ${autoReadinessCutoff}, no measurement today")
                 _readinessResult.value = ReadinessResult(
                     readiness = Readiness.NO_BASELINE,
+                    sleepQuality = readinessRepository.getSleepQuality(),
                     secondsRemaining = 0,
                 )
                 // Nothing to measure — park the strap instead of streaming HR idle.
@@ -1746,6 +1745,7 @@ class PolarManager @Inject constructor(
         signalReadiness()
         _readinessResult.value = ReadinessResult(
             readiness = Readiness.MEASURING,
+            sleepQuality = _readinessResult.value.sleepQuality,
             secondsRemaining = 60,
         )
         _vo2max.value = null
@@ -1764,6 +1764,7 @@ class PolarManager @Inject constructor(
                 readiness = Readiness.NO_BASELINE,
                 restingHr = readinessMinHr.takeIf { it < 200 } ?: 0,
                 secondsRemaining = 0,
+                sleepQuality = _readinessResult.value.sleepQuality,
                 recommendation = "Not enough clean data. Try again staying still.",
                 bpmTrace = readinessBpmTrace.toList(),
             )
@@ -1808,9 +1809,8 @@ class PolarManager @Inject constructor(
 
                 val (readiness, recommendation) = HrvBaselineCalculator.classify(lnRmssd, baseline)
 
-                // Snapshot the pending rating once so the save() and the published result
-                // agree even if the user taps again mid-block.
-                val sleepQuality = pendingSleepQuality
+                // Read the independently persisted daily self-report for this measurement.
+                val sleepQuality = readinessRepository.getSleepQuality()
 
                 _readinessResult.value = ReadinessResult(
                     readiness = readiness,
@@ -1860,9 +1860,6 @@ class PolarManager @Inject constructor(
                     stepsPreviousDay = stepReading?.previousDayTotal,
                     sleepQuality = sleepQuality,
                 )
-                // The measurement is now on disk; further sleep-quality taps go through
-                // setSleepQuality()'s update-and-requeue path, not this stale field.
-                pendingSleepQuality = null
                 appLogger.i(TAG, "Readiness event persisted: id=${event.id}")
                 // docs/SYNC.md §1.5: always queue in the ledger when a server is configured
                 // (so a measurement taken while the toggle is off isn't lost — it flushes
@@ -1887,27 +1884,31 @@ class PolarManager @Inject constructor(
         enterHrStandby()
     }
 
-    /**
-     * Records the user's self-reported sleep quality (1..5) for today's readiness
-     * measurement. Two cases:
-     *  - measurement not saved yet (countdown running or just finished): stash it in
-     *    [pendingSleepQuality] so [finishReadinessMeasurement]'s `save()` picks it up.
-     *  - today's measurement already on disk: patch the file in place via
-     *    [ReadinessRepository.updateSleepQuality] and re-queue it for sync.
-     * Either way the value is echoed into [readinessResult] immediately so the selector
-     * box reflects the tap without waiting for disk I/O. Out-of-range values are ignored.
-     */
+    /** Reload today's daily self-report even when no strap has been connected. */
+    fun refreshSleepQuality() {
+        val revision = sleepQualityRevision
+        readinessScope.launch {
+            val quality = readinessRepository.getSleepQuality()
+            if (revision == sleepQualityRevision) {
+                _readinessResult.value = _readinessResult.value.copy(sleepQuality = quality)
+            }
+        }
+    }
+
     fun setSleepQuality(value: Int) {
         if (value !in 1..5) return
-        pendingSleepQuality = value
+        sleepQualityRevision++
+        val date = LocalDate.now()
         _readinessResult.value = _readinessResult.value.copy(sleepQuality = value)
         readinessScope.launch {
             try {
-                val today = readinessRepository.getLatestForDate(LocalDate.now()) ?: return@launch
+                val sleepFile = readinessRepository.saveSleepQuality(value, date)
+                repoLedgerRepository.requeueIfChanged("exercises/_sleep.md", sleepFile.readBytes())
+                if (syncConfigRepository.isEnabled() && syncConfigRepository.isConfigured()) {
+                    com.mygymapp.data.sync.RepoSyncWorker.Scheduler.runExpedited(context)
+                }
+                val today = readinessRepository.getLatestForDate(date) ?: return@launch
                 val updated = readinessRepository.updateSleepQuality(today.id, value) ?: return@launch
-                // Already persisted — the pending field would otherwise get stapled onto
-                // the *next* measurement by mistake.
-                pendingSleepQuality = null
                 appLogger.i(TAG, "Sleep quality updated on readiness event id=${updated.id}: $value")
                 if (syncConfigRepository.isConfigured()) {
                     val file = readinessRepository.fileFor(updated)

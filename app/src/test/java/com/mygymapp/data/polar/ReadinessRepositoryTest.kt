@@ -31,6 +31,20 @@ class ReadinessRepositoryTest {
     }
 
     @Test
+    fun `sleep survives reopening without a Polar measurement and stays on its day`() = runBlocking {
+        val date = LocalDate.of(2026, 12, 12)
+        repo.saveSleepQuality(4, date)
+        val reopened = ReadinessRepository(FileManager(tmp))
+        assertEquals(4, reopened.getSleepQuality(date))
+        assertNull(reopened.getSleepQuality(date.plusDays(1)))
+        assertTrue(reopened.getAll().isEmpty())
+        reopened.saveSleepQuality(2, date)
+        reopened.saveSleepQuality(5, date.plusDays(1))
+        assertEquals(2, reopened.getSleepQuality(date))
+        assertEquals(5, reopened.getSleepQuality(date.plusDays(1)))
+    }
+
+    @Test
     fun `save then getById round-trips sleepQuality`() = runBlocking {
         val saved = repo.save(
             readiness = "NORMAL",

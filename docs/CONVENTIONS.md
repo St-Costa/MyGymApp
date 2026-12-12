@@ -596,7 +596,7 @@ look up progression history via `WorkoutRepository.getSessionsForExercise` (glob
 previous-set preview automatically once the screen re-navigates with its id. The one place that
 needed extending is `ActiveRoutineViewModel`: its `previousTonnageByExercise`/
 `previousBestE1RMByExercise` maps are precomputed once at session start from
-`getLastSessionForRoutine` — i.e. only cover the routine's *original* exercises.
+the per-exercise stats sidecars — i.e. only cover the routine's *original* exercises.
 `applyExerciseSwitch` risolve il riferimento del badge con `resolveSwitchBaseline`: il
 confronto è contro l'esercizio *sostituito* (il pianificato), così tonnellaggio% e RM% ci
 sono anche quando i due esercizi sono diversi — ha senso perché gli switch candidati sono
@@ -607,21 +607,23 @@ riga mostra "primo dato". `exercisesWithPriorTonnage` segue la stessa precedenza
 `isFirstTimeTonnage` è falso quando c'è un riferimento dal sostituito. The precomputed
 fast-path for non-switched exercises is untouched.
 
-**Post-switch equivalence hint (Phase 205).** After the re-navigation, the new strength
-screen shows how to match the replaced exercise: target = its previous per-set tonnage
-(like-with-like on slot context and weighting approach, same rule as the pre-fill), reps =
+**Post-switch equivalence hint (Phases 205–207).** After the re-navigation, the new strength
+screen shows how to match the replaced exercise: target = the tonnage of its LAST usable set in the latest session
+(like-with-like on the ORIGINAL slot context and weighting approach), reps =
 the middle of the NEW exercise's own `defaultRepRangeMin/Max` (`midReps()`, falling back
-to the replaced average when unset), weight = `weightForSameTonnage()` rounded **up** to
+to the replaced last set's reps when unset), weight = `weightForSameTonnage()` rounded **up** to
 the nearest 0.5 kg — pure in `TonnageMath.kt`, tested in `TonnageMathTest`. For
 bodyweight the banner shows `setCount x suggestedReps = target`, where suggestedReps =
 `repsForSameTonnage()` at the materialized body weight (bwLoadPercent% of the latest
 weigh-in, same materialization as completion — no weigh-in falls back to repsMid); assisted
 loads show `setCount x repsMid = target` with no suggestion. No history on the replaced
 side = no banner (the active-routine "Sostituito: …" row already covers that case).
-The hint also seeds the set rows: a NEW exercise with no like-with-like history inherits
-the hint (`suggestedReps ?: repsMid`, plus the suggested weight for manual load) as a grey
-untouched proposal via `resolveSetPrefill()` instead of opening on 0s — previous still
-wins over the hint, in-progress session data over both.
+The hint also seeds every untouched set row, overriding the replacement's own history
+(`suggestedReps ?: repsMid`, plus the suggested weight for manual load) as a grey proposal
+via `resolveSetPrefill()`; in-progress session data wins over both. The completion tonnage
+badge uses that same last-set target multiplied by the number of sets actually recorded,
+so a different set count does not itself produce a negative change. Without an original
+reference, the replacement's own history remains the fallback.
 
 **Switch + complete nella stessa navigazione — i due result arrivano insieme.** Quando il
 lifter completa un esercizio *appena sostituito* senza ripassare dalla lista, al pop finale

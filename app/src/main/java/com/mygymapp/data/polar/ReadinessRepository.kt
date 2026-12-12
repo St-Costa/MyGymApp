@@ -35,6 +35,34 @@ class ReadinessRepository @Inject constructor(
 
     private fun fileFor(id: String): File = File(dir(), "$id.md")
 
+    // Independent daily self-report: no synthetic HRV measurements without a strap.
+    // exercises/_*.md participates in full-store backup and is never an exercise.
+    private fun sleepFile(): File = File(fileManager.getDir("exercises"), "_sleep.md")
+
+    private fun sleepRatings(): Map<String, Any?> =
+        sleepFile().takeIf { it.exists() }?.let {
+            MarkdownParser.parse(it.readText()).frontmatter
+        }.orEmpty()
+
+    suspend fun getSleepQuality(date: LocalDate = LocalDate.now()): Int? =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                (sleepRatings()[date.toString()] as? Number)?.toInt()?.takeIf { it in 1..5 }
+            } ?: getLatestForDate(date)?.sleepQuality
+        }
+
+    suspend fun saveSleepQuality(value: Int, date: LocalDate = LocalDate.now()) =
+        withContext(Dispatchers.IO) {
+            require(value in 1..5)
+            mutex.withLock {
+                val ratings = sleepRatings().toMutableMap()
+                ratings[date.toString()] = value
+                val file = sleepFile()
+                AtomicFiles.writeTextAtomically(file, MarkdownParser.serialize(ratings, ""))
+                file
+            }
+        }
+
     suspend fun save(
         readiness: String,
         lnRmssd: Double,

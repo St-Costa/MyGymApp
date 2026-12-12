@@ -7,6 +7,21 @@ import org.junit.Test
 class ActiveRoutineBadgesTest {
 
     @Test
+    fun `matching original last set has no false drop when fewer sets are recorded`() {
+        val originalLastSet = listOf(
+            com.mygymapp.data.model.ExerciseSet.Strength(reps = 10, weight = 60.0, isBodyweight = true),
+            com.mygymapp.data.model.ExerciseSet.Strength(reps = 8, weight = 60.0, isBodyweight = true),
+        ).last()
+        val reference = originalLastSet.reps * originalLastSet.weight
+        // The replacement has its own different history, but matches the original's last set.
+        for (performedSets in listOf(1, 2, 4)) {
+            val baseline = resolveSwitchBaseline(reference * performedSets, 80.0, 9600.0, 150.0)
+            assertEquals(0.0, tonnageChangePct(10 * 48.0 * performedSets, baseline.tonnage)!!, 0.001)
+            assertEquals(-50.0, tonnageChangePct(10 * 24.0 * performedSets, baseline.tonnage)!!, 0.001)
+        }
+    }
+
+    @Test
     fun `tonnageChangePct computes signed percent change`() {
         assertEquals(25.0, tonnageChangePct(2500.0, 2000.0)!!, 0.001)
         assertEquals(-50.0, tonnageChangePct(1000.0, 2000.0)!!, 0.001)

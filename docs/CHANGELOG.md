@@ -2,6 +2,10 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 207 — Switch: ultimo set originale e sonno senza Polar
+
+L'equivalenza dello switch forza usa l'ultimo set valido dell'ultima sessione dell'esercizio originale (contesto e load mode originali), con precedenza sullo storico del sostituto. Il badge confronta il lavoro svolto con quel riferimento per lo stesso numero di set registrati, evitando decrementi dovuti al diverso numero di set. Il selettore sonno è sempre visibile in Heart & Scale e salva il voto giornaliero anche senza Polar in `exercises/_sleep.md`; un'eventuale misurazione readiness incorpora quel voto. Aggiunti test per ultimo set, precedenza del suggerimento e persistenza giornaliera senza misurazioni.
+
 ## Phase 206 — Equivalenza switch bodyweight: reps per pareggiare il tonnellaggio
 
 Dopo uno switch a un esercizio corpo libero senza storico i set si aprivano a 0 reps con un hint senza reps. Il peso bodyweight è fisso (bwLoadPercent% dell'ultima pesata, stessa materializzazione del completion), quindi la variabile libera sono le reps: l'hint ora mostra `setCount x suggestedReps = target` con `suggestedReps = repsForSameTonnage()` sul peso materializzato (ripiego sul centro del range senza pesata), e i set ereditano l'hint come proposta grigia via `resolveSetPrefill()` invece degli 0 — precedente e dati di sessione vincono comunque sull'hint. Il manuale resta simmetrico (reps fisse, peso suggerito). Test: `resolveSetPrefill` in `StrengthSetOpsTest`; suite verde (JDK 21).

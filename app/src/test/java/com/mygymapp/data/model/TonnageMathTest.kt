@@ -7,6 +7,21 @@ import org.junit.Test
 class TonnageMathTest {
 
     @Test
+    fun `BW to manual switch matches last original set rather than average or total`() {
+        val original = listOf(
+            ExerciseSet.Strength(reps = 12, weight = 60.0, isBodyweight = true),
+            ExerciseSet.Strength(reps = 10, weight = 60.0, isBodyweight = true),
+            ExerciseSet.Strength(reps = 8, weight = 60.0, isBodyweight = true),
+            ExerciseSet.Strength(),
+        ).lastTonnageSet()!!
+        val target = original.reps * original.weight
+        assertEquals(480.0, target, 0.0)
+        assertEquals(48.0, weightForSameTonnage(target, 10)!!, 0.0)
+        assertEquals(8, repsForSameTonnage(target, 60.0))
+        assertNull(emptyList<ExerciseSet.Strength>().lastTonnageSet())
+    }
+
+    @Test
     fun `estimate1RM applies the Epley formula`() {
         // 100kg x 5 reps -> 100 * (1 + 5/30) = 116.666...
         assertEquals(116.666, estimate1RM(100.0, 5), 0.001)

@@ -175,12 +175,12 @@ class StrengthSetOpsTest {
     }
 
     @Test
-    fun `previous wins over hint and current wins over both`() {
+    fun `switch hint overrides own history and current wins over both`() {
         val prev = com.mygymapp.data.model.ExerciseSet.Strength(reps = 8, weight = 50.0)
         val curr = com.mygymapp.data.model.ExerciseSet.Strength(reps = 9, weight = 50.0)
         val fromPrev = resolveSetPrefill(curr = null, prev = prev, hintReps = 12, hintWeight = 42.5)
-        assertEquals(8, fromPrev.reps)
-        assertEquals(50.0, fromPrev.weight, 0.0)
+        assertEquals(12, fromPrev.reps)
+        assertEquals(42.5, fromPrev.weight, 0.0)
         val fromCurr = resolveSetPrefill(curr = curr, prev = prev, hintReps = 12, hintWeight = 42.5)
         assertEquals(9, fromCurr.reps)
         assertTrue(fromCurr.repsModified)

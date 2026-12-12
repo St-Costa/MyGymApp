@@ -9,6 +9,7 @@ import com.mygymapp.data.model.FIXED_DAILY_ROUTINE_ID
 import com.mygymapp.data.model.RoutineExercise
 import com.mygymapp.data.model.WorkoutExercise
 import com.mygymapp.data.model.WorkoutSession
+import com.mygymapp.data.model.lastTonnageSet
 import com.mygymapp.data.model.bestEstimated1RM
 import com.mygymapp.data.model.measuredDurationSeconds
 import com.mygymapp.data.polar.PolarManager
@@ -229,6 +230,7 @@ class ActiveRoutineViewModel @Inject constructor(
     val sessionRegisteredEvent: Flow<Pair<String, String>> = _sessionRegisteredEvent.receiveAsFlow()
 
     private var currentSession: WorkoutSession? = null
+    private val switchTargetPerSet = mutableMapOf<String, Double>()
     private var previousTonnageByExercise: Map<String, Double> = emptyMap()
     private var previousBestE1RMByExercise: Map<String, Double> = emptyMap()
     // Exercise IDs that have at least one *earlier* session with real tonnage recorded (i.e.
@@ -357,6 +359,7 @@ class ActiveRoutineViewModel @Inject constructor(
             supersetExerciseIds = exerciseIdsInSupersets(exercisesWithEstimates)
 
             // Seeded from the stats sidecar once `statsByExercise` is built (below).
+            switchTargetPerSet.clear()
             previousTonnageByExercise = emptyMap()
             previousBestE1RMByExercise = emptyMap()
 
@@ -603,7 +606,12 @@ class ActiveRoutineViewModel @Inject constructor(
             completed = true,
             completedEmpty = completedEmpty,
             tonnageChangePct = if (strengthWithBadge) {
-                tonnageChangePct(currentExTonnage, previousTonnageByExercise[exerciseId])
+                tonnageChangePct(
+                    currentExTonnage,
+                    switchTargetPerSet[exerciseId]?.times(
+                        reloadedExercise.sets.filterIsInstance<ExerciseSet.Strength>().size,
+                    ) ?: previousTonnageByExercise[exerciseId],
+                )
             } else {
                 null
             },
@@ -660,16 +668,8 @@ class ActiveRoutineViewModel @Inject constructor(
                 val newExerciseLoadMode =
                     newExercise?.loadMode ?: com.mygymapp.data.model.LoadMode.MANUAL
 
-                // Baseline di progressione per il nuovo exerciseId: il confronto è contro
-                // l'esercizio *sostituito* (il pianificato), non contro lo storico proprio del
-                // subentrato — così il badge tonnellaggio/1RM c'è anche quando i due esercizi
-                // sono diversi (i candidati sono stesso bodypart+tipo e i pesi sono netti
-                // materializzati, quindi confrontabili). Solo se il sostituito non ha alcuno
-                // storico si ripiega su quello proprio del subentrato, letto dal sidecar come
-                // in init — contesto DAILY per uno slot fixed-daily (confronto like-with-like
-                // solo con sessioni daily), NORMAL altrimenti — e approccio di carico
-                // like-with-like: uno slot completed-empty non contribuisce per costruzione, e
-                // uno cross-approccio non genera mai un confronto fasullo (schema v5/v6).
+                // The hint and completion badge share the original's last performed set.
+                // Compare equal set counts so fewer recorded sets cannot create a false drop.
                 val switchSlotContext = if (newSlot.isDaily) {
                     com.mygymapp.data.model.SlotContext.DAILY
                 } else {
@@ -683,8 +683,17 @@ class ActiveRoutineViewModel @Inject constructor(
                     ?.sumOf { it.reps * it.weight }
                 val ownBestE1RM = switchedPrevSets.takeIf { it.isNotEmpty() }
                     ?.bestEstimated1RM()
+                val original = exerciseRepository.getById(oldExerciseId)
+                val originalLastSet = original?.let {
+                    workoutRepository.getExerciseStats(oldExerciseId).forContext(switchSlotContext)
+                        ?.previousSetsFor(it.loadMode).orEmpty()
+                        .map { set -> ExerciseSet.Strength(reps = set.reps, weight = set.weight) }
+                        .lastTonnageSet()
+                }
+                val target = originalLastSet?.let { it.reps * it.weight }
+                target?.let { switchTargetPerSet[newExerciseId] = it }
                 val baseline = resolveSwitchBaseline(
-                    replacedTonnage = previousTonnageByExercise[oldExerciseId],
+                    replacedTonnage = target?.times(newSlot.sets.size),
                     replacedBestE1RM = previousBestE1RMByExercise[oldExerciseId],
                     ownTonnage = ownTonnage,
                     ownBestE1RM = ownBestE1RM,

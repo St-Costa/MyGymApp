@@ -206,6 +206,8 @@ class HeartRateViewModel @Inject constructor(
     fun resetBatteryCell() = polarManager.resetBatteryCell()
 
     /** Records the user's 1..5 sleep-quality rating on today's readiness measurement. */
+    fun refreshSleepQuality() = polarManager.refreshSleepQuality()
+
     fun setSleepQuality(value: Int) = polarManager.setSleepQuality(value)
 
     fun startScaleScan() = scaleManager.startScan()
