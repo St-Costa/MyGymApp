@@ -65,7 +65,7 @@ fun ExerciseEditScreen(
     val scope = rememberCoroutineScope()
 
     // Intercept back gesture and top-bar back button: save first, then navigate.
-    val navigateBack: () -> Unit = { scope.launch { viewModel.saveNow(); onBack() } }
+    val navigateBack: () -> Unit = { scope.launch { if (viewModel.saveNow()) onBack() } }
     BackHandler { navigateBack() }
 
     // Debounce link preview: wait 800ms after the user stops typing before loading
@@ -136,6 +136,9 @@ fun ExerciseEditScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            uiState.saveError?.let { error ->
+                Text(error, color = MaterialTheme.colorScheme.error)
+            }
             Spacer(modifier = Modifier.height(8.dp))
 
             OutlinedTextField(

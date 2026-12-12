@@ -97,18 +97,18 @@ class ScaleWeighInLedgerRepository @Inject constructor(
 
     private fun writeAllUnlocked(entries: Map<String, SyncLedgerEntry>) {
         val sb = StringBuilder()
-        sb.appendLine("weighIns:")
+        sb.appendLine(if (entries.isEmpty()) "weighIns: {}" else "weighIns:")
         for ((id, entry) in entries) {
             // Quoted defensively like the other ledgers, though a date-string id
             // ("2026-08-05") is not YAML-integer-ambiguous the way an all-digit 8-hex id
             // is — kept for consistency and because it costs nothing.
-            sb.appendLine("  \"$id\":")
-            sb.appendLine("    relPath: \"${entry.relPath}\"")
+            sb.appendLine("  \"${escapeLedgerString(id)}\":")
+            sb.appendLine("    relPath: \"${escapeLedgerString(entry.relPath)}\"")
             sb.appendLine("    status: ${entry.status.name}")
             sb.appendLine("    attempts: ${entry.attempts}")
-            sb.appendLine("    lastAttemptAt: \"${entry.lastAttemptAt}\"")
-            sb.appendLine("    lastError: \"${entry.lastError.replace("\"", "'")}\"")
-            sb.appendLine("    contentHash: \"${entry.contentHash}\"")
+            sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
+            sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
+            sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -127,18 +127,22 @@ class ScaleWeighInLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markSent(id: String) = withContext(Dispatchers.IO) {
+    suspend fun markSent(expected: SyncLedgerEntry, deliveredHash: String = expected.contentHash) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val id = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[id] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock
+            val existing = all[id] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock false
             all[id] = existing.copy(
                 status = SyncStatus.SENT,
                 attempts = existing.attempts + 1,
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
+                contentHash = deliveredHash,
             )
             writeAllUnlocked(all)
+            true
         }
     }
 
@@ -146,10 +150,11 @@ class ScaleWeighInLedgerRepository @Inject constructor(
      * Dead-letter for entries whose source file is gone for good — same contract as
      * [SyncLedgerRepository.markDead]: EXPIRED, out of `getPending()`, reason recorded.
      */
-    suspend fun markDead(id: String, reason: String) = withContext(Dispatchers.IO) {
+    suspend fun markDead(id: String, reason: String, expected: SyncLedgerEntry? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
             val existing = all[id] ?: return@withLock
+            if (expected != null && existing != expected) return@withLock
             if (!existing.status.canTransitionTo(SyncStatus.EXPIRED)) return@withLock
             all[id] = existing.copy(
                 status = SyncStatus.EXPIRED,
@@ -161,11 +166,13 @@ class ScaleWeighInLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markFailed(id: String, error: String) = withContext(Dispatchers.IO) {
+    suspend fun markFailed(expected: SyncLedgerEntry, error: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val id = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[id] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock
+            val existing = all[id] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock false
             all[id] = existing.copy(
                 status = SyncStatus.FAILED,
                 attempts = existing.attempts + 1,
@@ -176,6 +183,7 @@ class ScaleWeighInLedgerRepository @Inject constructor(
                 lastError = error.take(500).replace(Regex("[\\r\\n]+"), " "),
             )
             writeAllUnlocked(all)
+            true
         }
     }
 }

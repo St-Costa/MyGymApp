@@ -121,8 +121,8 @@ object ExerciseStatsCalculator {
     /**
      * Incremental update: fold a single freshly-saved [session] into [current] (which may be
      * null / a different schema version — then this degrades to "stats from just this
-     * session", still correct as a lower bound, and a full rebuild will fill the rest in on
-     * the next delete or schema bump). Only [SlotContext]s present in [session] are touched.
+     * session" as a lower bound only). Repository callers must rebuild from source files
+     * when the sidecar is missing or stale, before treating it as a complete cache. Only [SlotContext]s present in [session] are touched.
      *
      * Semantics, per context the session touches:
      *  - `pr` / `rmPr`: max of the old record and this session's best real set (with dates).

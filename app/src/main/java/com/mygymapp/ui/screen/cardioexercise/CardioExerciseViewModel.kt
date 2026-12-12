@@ -91,11 +91,9 @@ class CardioExerciseViewModel @Inject constructor(
             // Slot window for the estimate fallback; actual cardio minutes prefer the closed
             // block timestamps (see WorkoutExercise.measuredDurationSeconds).
             if (loadedSession != null) {
-                val started = loadedSession.withExerciseStarted(
-                    exerciseId,
-                    java.time.LocalDateTime.now().toString(),
-                )
-                if (started !== loadedSession) loadedSession = workoutRepository.save(started)
+                loadedSession = workoutRepository.updateSession(sessionId) { fresh ->
+                    fresh.withExerciseStarted(exerciseId, java.time.LocalDateTime.now().toString())
+                }
             }
             val session = loadedSession
             currentSession = session
@@ -112,7 +110,7 @@ class CardioExerciseViewModel @Inject constructor(
                 val exercises = session.exercises.map { ex ->
                     if (ex.exerciseId == exerciseId) ex.copy(sets = closedBlocks) else ex
                 }
-                workoutRepository.save(session.copy(exercises = exercises))
+                workoutRepository.saveExerciseSlots(session.copy(exercises = exercises), setOf(exerciseId))
             }
 
             // Configured duration lives on the routine, not the session — same lookup pattern
@@ -236,7 +234,7 @@ class CardioExerciseViewModel @Inject constructor(
                         )
                     } else ex
                 }
-                workoutRepository.save(session.copy(exercises = exercises))
+                workoutRepository.saveExerciseSlots(session.copy(exercises = exercises), setOf(exerciseId))
             }
         }
     }
@@ -296,7 +294,7 @@ class CardioExerciseViewModel @Inject constructor(
                         }
                     } else ex
                 }
-                workoutRepository.save(session.copy(exercises = exercises))
+                workoutRepository.saveExerciseSlots(session.copy(exercises = exercises), setOf(exerciseId))
             }
         }
     }
@@ -309,7 +307,7 @@ class CardioExerciseViewModel @Inject constructor(
         super.onCleared()
     }
 
-    override fun saveProgressOnExit() {
+    override suspend fun saveProgressOnExit() {
         // Leaving mid-block: persist completed blocks so far, but do NOT force-close a running
         // block — the user may come back and resume it (see init{}'s closedBlocks handling for
         // the case where they never do and the process dies instead).
@@ -322,16 +320,10 @@ class CardioExerciseViewModel @Inject constructor(
             now = LocalDateTime.now(),
         )
         val session = currentSession
-        clearScope.launch {
-            try {
-                if (session != null) {
-                    // Completion flags are preserved: a skipped block the lifter re-entered stays
-                    // skipped until an explicit Complete (same semantics as the other VMs).
-                    workoutRepository.save(session.withExerciseSetsOnExit(exerciseId, blocksToSave))
-                }
-            } finally {
-                clearScope.cancel()
-            }
+        if (session != null) {
+            // Completion flags are preserved: a skipped block the lifter re-entered stays
+            // skipped until an explicit Complete (same semantics as the other VMs).
+            workoutRepository.saveExerciseSlots(session.withExerciseSetsOnExit(exerciseId, blocksToSave), setOf(exerciseId))
         }
     }
 }

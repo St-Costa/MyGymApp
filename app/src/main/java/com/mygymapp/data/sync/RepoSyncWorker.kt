@@ -111,58 +111,71 @@ class RepoSyncWorker @AssistedInject constructor(
         }
         stale.forEach { rel ->
             appLogger.w(TAG, "Repo upsert skip: $rel gone from disk (delete queued separately)")
-            ledger.markSent(rel)
+            ledger.markSent(pending.single { it.relPath == rel })
         }
-        val bulkEntries = mutableListOf<RepoBulkEntry>()
-        for (entry in live) {
-            if (entry.op == "delete") {
-                bulkEntries += RepoBulkEntry(entry.relPath, "delete", entry.contentHash, file = null)
-            } else {
-                val file = File(fileManager.root, entry.relPath)
-                bulkEntries += RepoBulkEntry(entry.relPath, "upsert", ledger.hashOf(file), file)
+        SyncUploadFiles(applicationContext.cacheDir).use { uploads ->
+            val bulkEntries = mutableListOf<RepoBulkEntry>()
+            var anyFailure = false
+            for (entry in live) {
+                if (entry.op == "delete") {
+                    bulkEntries += RepoBulkEntry(entry.relPath, "delete", entry.contentHash, file = null)
+                } else {
+                    val file = try {
+                        uploads.snapshot(File(fileManager.root, entry.relPath))
+                    } catch (e: java.io.IOException) {
+                        ledger.markFailed(entry, "snapshot failed: ${e.message}")
+                        anyFailure = true
+                        continue
+                    }
+                    bulkEntries += RepoBulkEntry(entry.relPath, "upsert", ledger.hashOf(file), file)
+                }
             }
-        }
-        if (bulkEntries.isEmpty()) return@withLock Result.success()
+            if (bulkEntries.isEmpty()) {
+                return@withLock if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+            }
 
-        val runId = System.nanoTime().toString(16)
-        val bytes = bulkEntries.sumOf { it.file?.length() ?: 0L }
-        val startedAt = System.currentTimeMillis()
-        appLogger.i(TAG, "run=$runId start entries=${bulkEntries.size} bytes=$bytes")
+            val runId = System.nanoTime().toString(16)
+            val bytes = bulkEntries.sumOf { it.file?.length() ?: 0L }
+            val startedAt = System.currentTimeMillis()
+            appLogger.i(TAG, "run=$runId start entries=${bulkEntries.size} bytes=$bytes")
 
-        var anyFailure = false
-        when (val outcome = SyncRequestContext.with(preflight) {
-            api.postBulk(serverUrl, token, BuildConfig.VERSION_NAME, bulkEntries)
-        }) {
-            is RepoBulkOutcome.Applied -> {
-                for (r in outcome.results) {
-                    if (r.isSuccess) {
-                        ledger.markSent(r.relPath)
-                        appLogger.i(TAG, "Synced ${r.relPath}: ${r.status}")
-                    } else {
-                        ledger.markFailed(r.relPath, r.error ?: "error")
-                        appLogger.w(TAG, "Repo sync failed for ${r.relPath}: ${r.error}")
+            when (val outcome = SyncRequestContext.with(preflight) {
+                api.postBulk(serverUrl, token, BuildConfig.VERSION_NAME, bulkEntries)
+            }) {
+                is RepoBulkOutcome.Applied -> {
+                    val sentByPath = bulkEntries.associateBy { it.relPath }
+                    for (r in outcome.results.distinctBy { it.relPath }) {
+                        val expected = live.find { it.relPath == r.relPath } ?: continue
+                        val sent = sentByPath[r.relPath] ?: continue
+                        if (r.isSuccess) {
+                            if (!ledger.markSent(expected, sent.contentHash)) anyFailure = true
+                            appLogger.i(TAG, "Synced ${r.relPath}: ${r.status}")
+                        } else {
+                            ledger.markFailed(expected, r.error ?: "error")
+                            appLogger.w(TAG, "Repo sync failed for ${r.relPath}: ${r.error}")
+                            anyFailure = true
+                        }
+                    }
+                    // A truncated `results` (fewer than we sent) means the rest are untouched —
+                    // leave them PENDING and retry.
+                    if (outcome.results.map { it.relPath }.toSet().intersect(sentByPath.keys).size < bulkEntries.size) {
+                        appLogger.w(TAG, "Bulk returned ${outcome.results.size}/${bulkEntries.size} results — retrying rest")
                         anyFailure = true
                     }
                 }
-                // A truncated `results` (fewer than we sent) means the rest are untouched —
-                // leave them PENDING and retry.
-                if (outcome.results.size < bulkEntries.size) {
-                    appLogger.w(TAG, "Bulk returned ${outcome.results.size}/${bulkEntries.size} results — retrying rest")
+                is RepoBulkOutcome.Failure -> {
+                    // Whole-request (or per-chunk) failure — mark every not-yet-resolved entry
+                    // FAILED so the status line reflects it, and retry the drain.
+                    for (e in live) ledger.markFailed(e, outcome.reason)
+                    appLogger.w(TAG, "Repo bulk sync failed: ${outcome.reason}")
                     anyFailure = true
                 }
             }
-            is RepoBulkOutcome.Failure -> {
-                // Whole-request (or per-chunk) failure — mark every not-yet-resolved entry
-                // FAILED so the status line reflects it, and retry the drain.
-                for (e in bulkEntries) ledger.markFailed(e.relPath, outcome.reason)
-                appLogger.w(TAG, "Repo bulk sync failed: ${outcome.reason}")
-                anyFailure = true
-            }
-        }
 
-        val durationMs = System.currentTimeMillis() - startedAt
-        appLogger.i(TAG, "run=$runId finish entries=${bulkEntries.size} bytes=$bytes durationMs=$durationMs failed=$anyFailure")
-        if (anyFailure) Result.retry() else Result.success()
+            val durationMs = System.currentTimeMillis() - startedAt
+            appLogger.i(TAG, "run=$runId finish entries=${bulkEntries.size} bytes=$bytes durationMs=$durationMs failed=$anyFailure")
+            if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+        }
         }
     }
 

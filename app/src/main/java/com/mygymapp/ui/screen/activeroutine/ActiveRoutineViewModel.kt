@@ -71,13 +71,15 @@ data class ActiveRoutineUiState(
     val selectedChartFilter: String = "Totale",
     val isLoadingChart: Boolean = false,
     val sessionRegistered: Boolean = false,
+    val isRegistering: Boolean = false,
+    val registrationError: String? = null,
     val registeredSessionId: String = "",
     val registeredSessionDate: String = "",
     // Estimated seconds per section (WORKOUT / DAILY / WARMUP), from the previous timed session
     // of this routine with configured durations as fallback. Missing = no usable estimate yet.
     val sectionEstimates: Map<SessionExerciseCategory, Int> = emptyMap(),
     // Session-RPE prompt: shown once, right after "Registra" is tapped and before
-    // the session is actually finalized/synced. Skippable — see docs/CONVENTIONS.md.
+    // the session is actually finalized/synced. Mandatory — see docs/CONVENTIONS.md.
     val showRpePrompt: Boolean = false,
     // The RPE chip selection (0-9, null = nothing picked yet). Lives in the VM — not a
     // local composable remember — so a process kill with the prompt open loses only the
@@ -562,7 +564,7 @@ class ActiveRoutineViewModel @Inject constructor(
                 )
 
                 if (allCompleted && !sessionFinalized) {
-                    finalizeSession(reloaded)
+                    finalizeForPreview(reloaded)
                 }
             }
         }
@@ -752,7 +754,7 @@ class ActiveRoutineViewModel @Inject constructor(
                 )
 
                 if (allCompleted && !sessionFinalized) {
-                    finalizeSession(reloaded)
+                    finalizeForPreview(reloaded)
                 }
             }
         }
@@ -773,6 +775,7 @@ class ActiveRoutineViewModel @Inject constructor(
      * [submitSessionRpe]. No skip option — a rating is required to proceed.
      */
     fun requestRegisterRoutine() {
+        if (_uiState.value.isRegistering || _uiState.value.sessionRegistered) return
         appLogger.d(TAG, "Register routine requested (RPE prompt)")
         _uiState.value = _uiState.value.copy(showRpePrompt = true)
     }
@@ -791,7 +794,7 @@ class ActiveRoutineViewModel @Inject constructor(
     }
 
     fun submitSessionRpe(rpe: Int): Boolean {
-        if (!isValidSessionRpe(rpe)) return false
+        if (!isValidSessionRpe(rpe) || _uiState.value.isRegistering || _uiState.value.sessionRegistered) return false
         appLogger.d(TAG, "Session RPE submitted: $rpe")
         _uiState.value = _uiState.value.copy(showRpePrompt = false)
         registerRoutine(sessionRpe = rpe)
@@ -812,52 +815,53 @@ class ActiveRoutineViewModel @Inject constructor(
     }
 
     private fun registerRoutine(sessionRpe: Int? = null) {
+        _uiState.value = _uiState.value.copy(isRegistering = true, registrationError = null)
         viewModelScope.launch {
-            if (!sessionFinalized) {
-                val session = currentSession ?: return@launch
-                val today = LocalDate.parse(session.date)
-                val reloaded = workoutRepository.getSession(session.id, today) ?: session
-                finalizeSession(reloaded)
-            }
-            // Stop ECG streaming + HR capture, then run post-session analyses.
-            polarManager.stopEcgRecording()
-            polarManager.stopHrSeriesCapture()
-            val session = currentSession
-            if (session != null) {
-                // Local deep ECG analysis (Pan-Tompkins, RMSSD/SDNN/pNN50/Poincaré,
-                // arrhythmia markers) has moved server-side (docs/SYNC.md "Fourth record
-                // type: raw ECG") — the phone no longer runs EcgAnalyzer.analyze() here.
-                // Only the lightweight, non-ECG-derived metrics are computed locally:
-                // resting HR and VO2max (both from live HR/readiness tracking, not the
-                // recorded waveform), plus cardiac drift and HRR which are cheap HR-series
-                // computations, not heavy waveform analysis. TRIMP/kcal are computed
-                // continuously during the session (PolarManager) and saved unchanged below.
-                val ecgFileSize = polarManager.ecgFileSize(session.id)
-                appLogger.i(TAG, "ECG file size for ${session.id}: $ecgFileSize bytes")
-                val drift = try {
-                    polarManager.cardiacDriftBpmPerMinute()
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    appLogger.e(TAG, "Drift compute failed", e)
-                    0.0
-                }
-                val hrrDiscarded = polarManager.hrrDiscardedCount()
-                appLogger.i(TAG, "HRR60s for ${session.id}: discarded $hrrDiscarded delta(s) (HR rebounded before +60s sample)")
-                val today = LocalDate.parse(session.date)
-                val reloaded = workoutRepository.getSession(session.id, today) ?: session
-                var updated = reloaded.copy(
-                    cardiacDriftBpmMin = drift,
-                    hrr60s = polarManager.averageHrr60s(),
-                    restingHr = polarManager.sessionRestingHr(),
-                )
-                if (sessionRpe != null) {
-                    val durationMinutes = sessionDurationMinutes(updated)
-                    updated = updated.copy(
-                        sessionRpe = sessionRpe,
-                        sessionLoad = durationMinutes?.let { sessionRpe * it },
+            try {
+                completionMutex.withLock {
+                    if (!sessionFinalized) {
+                        val session = checkNotNull(currentSession) { "Session not loaded" }
+                        val today = LocalDate.parse(session.date)
+                        val reloaded = workoutRepository.getSession(session.id, today) ?: session
+                        finalizeSession(reloaded)
+                    }
+                    // Stop ECG streaming + HR capture, then run post-session analyses.
+                    polarManager.stopEcgRecording()
+                    polarManager.stopHrSeriesCapture()
+                    val session = checkNotNull(currentSession) { "Session not loaded" }
+                    // Local deep ECG analysis (Pan-Tompkins, RMSSD/SDNN/pNN50/Poincaré,
+                    // arrhythmia markers) has moved server-side (docs/SYNC.md "Fourth record
+                    // type: raw ECG") — the phone no longer runs EcgAnalyzer.analyze() here.
+                    // Only the lightweight, non-ECG-derived metrics are computed locally:
+                    // resting HR and VO2max (both from live HR/readiness tracking, not the
+                    // recorded waveform), plus cardiac drift and HRR which are cheap HR-series
+                    // computations, not heavy waveform analysis. TRIMP/kcal are computed
+                    // continuously during the session (PolarManager) and saved unchanged below.
+                    val ecgFileSize = polarManager.ecgFileSize(session.id)
+                    appLogger.i(TAG, "ECG file size for ${session.id}: $ecgFileSize bytes")
+                    val drift = try {
+                        polarManager.cardiacDriftBpmPerMinute()
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        appLogger.e(TAG, "Drift compute failed", e)
+                        0.0
+                    }
+                    val hrrDiscarded = polarManager.hrrDiscardedCount()
+                    appLogger.i(TAG, "HRR60s for ${session.id}: discarded $hrrDiscarded delta(s) (HR rebounded before +60s sample)")
+                    val today = LocalDate.parse(session.date)
+                    val reloaded = workoutRepository.getSession(session.id, today) ?: session
+                    var updated = reloaded.copy(
+                        cardiacDriftBpmMin = drift,
+                        hrr60s = polarManager.averageHrr60s(),
+                        restingHr = polarManager.sessionRestingHr(),
                     )
-                }
-                try {
+                    if (sessionRpe != null) {
+                        val durationMinutes = sessionDurationMinutes(updated)
+                        updated = updated.copy(
+                            sessionRpe = sessionRpe,
+                            sessionLoad = durationMinutes?.let { sessionRpe * it },
+                        )
+                    }
                     val saved = workoutRepository.save(updated)
                     currentSession = saved
                     // Enqueue for server sync (docs/SYNC.md §1.1/§1.5) — after the durable
@@ -878,21 +882,18 @@ class ActiveRoutineViewModel @Inject constructor(
                         com.mygymapp.data.sync.ReadinessSyncWorker.Scheduler.runExpedited(appContext, force = true)
                         com.mygymapp.data.sync.ScaleWeighInSyncWorker.Scheduler.runExpedited(appContext, force = true)
                     }
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    appLogger.e(TAG, "Save session failed", e)
-                }
-                // Raw ECG handling (docs/SYNC.md "Fourth record type: raw ECG"): if a sync
-                // server is *configured*, the raw file is queued and EcgSyncWorker deletes
-                // it only after a confirmed SENT — never here. The "Sincronizzazione attiva"
-                // toggle no longer matters for this: end-of-session forces the upload
-                // (force = true) whether the toggle is on or off (docs/SYNC.md §1.5). Only a
-                // phone with *no server configured at all* falls back to deleting the .ecg
-                // immediately — nothing local would ever consume it.
-                if (syncConfigRepository.isConfigured()) {
-                    val ecgFile = polarManager.ecgFileFor(session.id)
-                    if (ecgFile.exists()) {
-                        try {
+
+                    // Raw ECG handling (docs/SYNC.md "Fourth record type: raw ECG"): if a sync
+                    // server is *configured*, the raw file is queued and EcgSyncWorker deletes
+                    // it only after a confirmed SENT — never here. The "Sincronizzazione attiva"
+                    // toggle no longer matters for this: end-of-session forces the upload
+                    // (force = true) whether the toggle is on or off (docs/SYNC.md §1.5). Only a
+                    // phone with *no server configured at all* falls back to deleting the .ecg
+                    // immediately — nothing local would ever consume it.
+                    if (syncConfigRepository.isConfigured()) {
+                        withContext(Dispatchers.IO) { polarManager.awaitEcgIdle() }
+                        val ecgFile = polarManager.ecgFileFor(session.id)
+                        if (ecgFile.exists()) {
                             // Ledger records the hash of the raw bytes here just to mark
                             // "queued"; EcgSyncWorker recomputes the hash over the actual
                             // gzip-compressed bytes it transmits and updates the entry
@@ -901,31 +902,36 @@ class ActiveRoutineViewModel @Inject constructor(
                             // await first: stopEcgRecording() above only *queues* the
                             // drain, and reading before it lands would miss the tail.
                             val ecgBytes = withContext(Dispatchers.IO) {
-                                polarManager.awaitEcgIdle()
                                 ecgFile.readBytes()
                             }
                             ecgSyncLedgerRepository.enqueue(session.id, "ecg/${session.id}.ecg", ecgBytes)
                             EcgSyncWorker.Scheduler.runExpedited(appContext, force = true)
-                        } catch (e: Throwable) {
+
+                        }
+                    } else {
+                        try { polarManager.deleteEcgFile(session.id) } catch (e: Throwable) {
                             if (e is CancellationException) throw e
-                            appLogger.e(TAG, "ECG sync enqueue failed for ${session.id}: ${e.message}", e)
                         }
                     }
-                } else {
-                    try { polarManager.deleteEcgFile(session.id) } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                    }
+                    appLogger.i(TAG, "Session registered: id=${session.id} tonnage=${session.totalTonnage} kcal=${"%.1f".format(session.sessionCalories)} trimp=${"%.1f".format(session.sessionTrimp)}")
+                    val registeredId = session.id
+                    val registeredDate = session.date
+                    _uiState.value = _uiState.value.copy(
+                        sessionRegistered = true,
+                        registeredSessionId = registeredId,
+                        registeredSessionDate = registeredDate,
+                    )
+                    _sessionRegisteredEvent.send(registeredId to registeredDate)
                 }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                appLogger.e(TAG, "Registration failed", e)
+                _uiState.value = _uiState.value.copy(
+                    registrationError = "Session could not be saved or queued. Please retry.",
+                )
+            } finally {
+                _uiState.value = _uiState.value.copy(isRegistering = false)
             }
-            appLogger.i(TAG, "Session registered: id=${session?.id} tonnage=${session?.totalTonnage} kcal=${"%.1f".format(session?.sessionCalories ?: 0.0)} trimp=${"%.1f".format(session?.sessionTrimp ?: 0.0)}")
-            val registeredId = session?.id ?: ""
-            val registeredDate = session?.date ?: ""
-            _uiState.value = _uiState.value.copy(
-                sessionRegistered = true,
-                registeredSessionId = registeredId,
-                registeredSessionDate = registeredDate,
-            )
-            _sessionRegisteredEvent.send(registeredId to registeredDate)
         }
     }
 
@@ -940,8 +946,16 @@ class ActiveRoutineViewModel @Inject constructor(
         }
     }
 
-    private fun finalizeSession(reloaded: WorkoutSession) {
-        viewModelScope.launch {
+    private suspend fun finalizeForPreview(session: WorkoutSession) {
+        try { finalizeSession(session) } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            appLogger.e(TAG, "Finalization failed", e)
+            _uiState.value = _uiState.value.copy(registrationError = "Session could not be finalized. Please retry FINISH.")
+        }
+    }
+
+    private suspend fun finalizeSession(reloaded: WorkoutSession) {
+        try {
             _uiState.value = _uiState.value.copy(isLoadingChart = true)
 
             val updated = reloaded.copy(
@@ -973,8 +987,9 @@ class ActiveRoutineViewModel @Inject constructor(
                 sessionTrimp = polarManager.sessionTrimp.value,
                 vo2max = polarManager.vo2max.value ?: 0.0,
             )
-            currentSession = finalSession
             workoutRepository.save(finalSession)
+            currentSession = finalSession
+            sessionFinalized = true
 
             // Load the last 12 weeks of history once, then derive both the routine-scoped chart
             // series and the cross-routine kcal/TRIMP/VO2max series from the same list.
@@ -1028,7 +1043,6 @@ class ActiveRoutineViewModel @Inject constructor(
             val allTrimp = allCompletedSessions.map { it.sessionTrimp }
             val allVo2 = allCompletedSessions.map { it.vo2max }
 
-            sessionFinalized = true
             _uiState.value = _uiState.value.copy(
                 totalTonnage = totalTonnage,
                 sessionCalories = finalSession.sessionCalories,
@@ -1045,6 +1059,8 @@ class ActiveRoutineViewModel @Inject constructor(
                 selectedChartFilter = "Totale",
                 isLoadingChart = false,
             )
+        } finally {
+            _uiState.value = _uiState.value.copy(isLoadingChart = false)
         }
     }
 

@@ -89,17 +89,17 @@ class ReadinessLedgerRepository @Inject constructor(
 
     private fun writeAllUnlocked(entries: Map<String, SyncLedgerEntry>) {
         val sb = StringBuilder()
-        sb.appendLine("events:")
+        sb.appendLine(if (entries.isEmpty()) "events: {}" else "events:")
         for ((id, entry) in entries) {
             // Quoted for the same reason as SyncLedgerRepository: an all-digit id would
             // otherwise round-trip through YAML as an Integer key, not a String.
-            sb.appendLine("  \"$id\":")
-            sb.appendLine("    relPath: \"${entry.relPath}\"")
+            sb.appendLine("  \"${escapeLedgerString(id)}\":")
+            sb.appendLine("    relPath: \"${escapeLedgerString(entry.relPath)}\"")
             sb.appendLine("    status: ${entry.status.name}")
             sb.appendLine("    attempts: ${entry.attempts}")
-            sb.appendLine("    lastAttemptAt: \"${entry.lastAttemptAt}\"")
-            sb.appendLine("    lastError: \"${entry.lastError.replace("\"", "'")}\"")
-            sb.appendLine("    contentHash: \"${entry.contentHash}\"")
+            sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
+            sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
+            sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -118,18 +118,22 @@ class ReadinessLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markSent(id: String) = withContext(Dispatchers.IO) {
+    suspend fun markSent(expected: SyncLedgerEntry, deliveredHash: String = expected.contentHash) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val id = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[id] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock
+            val existing = all[id] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock false
             all[id] = existing.copy(
                 status = SyncStatus.SENT,
                 attempts = existing.attempts + 1,
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
+                contentHash = deliveredHash,
             )
             writeAllUnlocked(all)
+            true
         }
     }
 
@@ -137,10 +141,11 @@ class ReadinessLedgerRepository @Inject constructor(
      * Dead-letter for entries whose source file is gone for good — same contract as
      * [SyncLedgerRepository.markDead]: EXPIRED, out of `getPending()`, reason recorded.
      */
-    suspend fun markDead(id: String, reason: String) = withContext(Dispatchers.IO) {
+    suspend fun markDead(id: String, reason: String, expected: SyncLedgerEntry? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
             val existing = all[id] ?: return@withLock
+            if (expected != null && existing != expected) return@withLock
             if (!existing.status.canTransitionTo(SyncStatus.EXPIRED)) return@withLock
             all[id] = existing.copy(
                 status = SyncStatus.EXPIRED,
@@ -152,11 +157,13 @@ class ReadinessLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markFailed(id: String, error: String) = withContext(Dispatchers.IO) {
+    suspend fun markFailed(expected: SyncLedgerEntry, error: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val id = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[id] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock
+            val existing = all[id] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock false
             all[id] = existing.copy(
                 status = SyncStatus.FAILED,
                 attempts = existing.attempts + 1,
@@ -167,6 +174,7 @@ class ReadinessLedgerRepository @Inject constructor(
                 lastError = error.take(500).replace(Regex("[\\r\\n]+"), " "),
             )
             writeAllUnlocked(all)
+            true
         }
     }
 }

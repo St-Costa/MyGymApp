@@ -17,8 +17,8 @@ import org.junit.Test
 class CompletionEventTest {
 
     private class FakeVm : ExerciseSessionViewModel() {
-        var exitSaved = false
-        override fun saveProgressOnExit() {
+        @Volatile var exitSaved = false
+        override suspend fun saveProgressOnExit() {
             exitSaved = true
         }
 

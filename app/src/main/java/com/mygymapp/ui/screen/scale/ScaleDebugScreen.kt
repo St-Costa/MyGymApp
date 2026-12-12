@@ -25,6 +25,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +46,24 @@ fun ScaleDebugScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    var confirmSeed by remember { mutableStateOf(false) }
+
+    if (confirmSeed) {
+        AlertDialog(
+            onDismissRequest = { confirmSeed = false },
+            title = { Text("Replace weigh-in history?") },
+            text = { Text("This replaces real weigh-ins for the last 66 days with random test data. Continue only after making a backup.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSeed = false
+                    viewModel.seedDebugWeighIns()
+                }) { Text("REPLACE") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSeed = false }) { Text("CANCEL") }
+            },
+        )
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -146,7 +169,7 @@ fun ScaleDebugScreen(
                 )
             }
 
-            OutlinedButton(onClick = { viewModel.seedDebugWeighIns() }) {
+            OutlinedButton(onClick = { confirmSeed = true }) {
                 Text(
                     "DEBUG WEIGH-INS",
                     maxLines = 1,

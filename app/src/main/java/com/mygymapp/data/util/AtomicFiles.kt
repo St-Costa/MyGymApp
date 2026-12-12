@@ -11,7 +11,7 @@ import java.io.FileOutputStream
  * `catch { skip/null }` then silently dropped the record. These helpers implement the
  * standard tmp-file + fsync + atomic-rename commit instead:
  *
- * 1. `parent.mkdirs()`, write full content to `<name>.tmp-<nanoTime>` in the SAME
+ * 1. `parent.mkdirs()`, reserve a unique `<name>.tmp-…` file in the SAME
  *    directory (same filesystem, so the rename below is atomic on ext4/f2fs),
  * 2. `FileDescriptor.sync()` to force bytes to storage before the rename is visible,
  * 3. `renameTo(target)` (with delete+rename fallback where `renameTo` won't overwrite).
@@ -23,6 +23,14 @@ import java.io.FileOutputStream
  */
 object AtomicFiles {
 
+    /** A rename must commit its replacement before retiring the last durable copy. */
+    fun writeRenamedText(file: File, text: String, previous: File?) {
+        writeTextAtomically(file, text)
+        if (previous != null && previous != file && previous.exists() && !previous.delete()) {
+            throw java.io.IOException("Cannot retire renamed file ${previous.path}")
+        }
+    }
+
     fun writeTextAtomically(file: File, text: String) {
         writeBytesAtomically(file, text.toByteArray(Charsets.UTF_8))
     }
@@ -30,7 +38,8 @@ object AtomicFiles {
     fun writeBytesAtomically(file: File, bytes: ByteArray) {
         val parent = file.parentFile ?: throw java.io.IOException("No parent for ${file.path}")
         parent.mkdirs()
-        val tmp = File(parent, "${file.name}.tmp-${System.nanoTime()}-${Thread.currentThread().id}")
+        // Reserve the name atomically; no deprecated Thread.id or newer Android API needed.
+        val tmp = File.createTempFile("${file.name}.tmp-", null, parent)
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(bytes)

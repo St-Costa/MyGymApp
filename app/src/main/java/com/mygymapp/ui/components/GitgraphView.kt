@@ -19,7 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +79,7 @@ data class ScheduleCell(
 fun GitgraphView(
     // 4 history rows (28 squares) covering the 4 weeks BEFORE the current one.
     days: List<DayStatus>,
+    modifier: Modifier = Modifier,
     tonnageChanges: List<Double?> = emptyList(), // 28 values, one per square
     stretchMinutes: List<Int?> = emptyList(),    // fallback before cardio, one per square
     // Fallback shown when tonnageChanges is null for a square (all-cardio/warmup routine, or
@@ -109,7 +110,6 @@ fun GitgraphView(
     todaySessionDate: String? = null,
     // Called when the user taps a schedule-row cell that has a routine to open; col = 0..6
     onScheduleCellClick: ((routineId: String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val spacing = 6.dp
     val horizontalPadding = 0.dp
@@ -412,7 +412,7 @@ private fun AutoShrinkText(
     // normally reserves space for descenders/leading above and below the visible glyphs).
     tightBottom: Boolean = false,
 ) {
-    var fontSizeSp by remember(text, maxFontSizeSp) { mutableStateOf(maxFontSizeSp) }
+    var fontSizeSp by remember(text, maxFontSizeSp) { mutableFloatStateOf(maxFontSizeSp) }
     Text(
         text = text,
         modifier = modifier,

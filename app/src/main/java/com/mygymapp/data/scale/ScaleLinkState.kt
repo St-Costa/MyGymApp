@@ -1,23 +1,10 @@
 package com.mygymapp.data.scale
 
 /**
- * Explicit scale link state (ISM-21).
- *
- * Before this file existed `BleScaleManager`'s connection state was four
- * correlated pieces (`_connectionState`, `gatt`, `scanCallback`,
- * `autoConnectAttempted`) mutated across UI entry points, two timers and four
- * BLE callbacks, with the transition rules living only in the callback bodies
- * — including the "stuck in CONNECTING" shape (a failed service discovery or
- * a dead `connectGatt` leaves CONNECTING until a disconnect callback that may
- * never come, while `startScan` stays blocked). [reduceScaleLink] is the
- * single definition of every transition; the manager only executes the
- * entries' side effects (scanner, gatt, timers, lists). It mirrors the current
- * behavior exactly — including refusing a second `CONNECT_REQUEST` while
- * already connected/connecting (currently unreachable from the UI, and
- * executing it would leak the live `gatt`) and leaving a failed service
- * discovery in CONNECTING (quirk preserved and documented, not fixed blind:
- * without the device the retry/timeout policy can't be validated).
- * Adding a CONNECTING watchdog later is now one event + one arm.
+ * Scale link transitions (ISM-21). The manager checks acceptsScaleConnect BEFORE
+ * opening a GATT, ignores callbacks from retired GATTs, and only publishes
+ * SERVICES_READY after a successful CCCD acknowledgement. Discovery and
+ * subscription share a 30-second connection deadline.
  */
 
 /** Every event that can move the scale link. */
@@ -31,24 +18,31 @@ enum class ScaleLinkEvent {    START_SCAN,
     SERVICES_FAILED,
     GATT_DISCONNECTED,
     DISCONNECT_REQUEST,
+    CONNECT_TIMEOUT,
+    SUBSCRIPTION_FAILED,
 }
+
+fun acceptsScaleConnect(state: ScaleConnectionState): Boolean =
+    state == ScaleConnectionState.DISCONNECTED || state == ScaleConnectionState.SCANNING
 
 /**
  * Pure transition table. Unlisted combinations keep the current state:
  * `START_SCAN`/`CONNECT_REQUEST` outside their origin states are ignored,
  * `GATT_CONNECTED` only triggers service discovery (a side effect, no state
- * change), and `DISCONNECT_REQUEST`/`SERVICES_FAILED` wait for the async
- * `GATT_DISCONNECTED` instead of flipping eagerly.
+ * change). Manager failures close the GATT immediately and reduce
+ * `GATT_DISCONNECTED`; a connection deadline also releases CONNECTING.
  */
 fun reduceScaleLink(state: ScaleConnectionState, event: ScaleLinkEvent): ScaleConnectionState =
     when (event) {
-        ScaleLinkEvent.GATT_DISCONNECTED -> ScaleConnectionState.DISCONNECTED
+        ScaleLinkEvent.GATT_DISCONNECTED,
+        ScaleLinkEvent.CONNECT_TIMEOUT,
+        ScaleLinkEvent.SUBSCRIPTION_FAILED -> ScaleConnectionState.DISCONNECTED
         ScaleLinkEvent.START_SCAN ->
             if (state == ScaleConnectionState.DISCONNECTED) ScaleConnectionState.SCANNING else state
         ScaleLinkEvent.STOP_SCAN, ScaleLinkEvent.SCAN_TIMEOUT, ScaleLinkEvent.SCAN_FAILED ->
             if (state == ScaleConnectionState.SCANNING) ScaleConnectionState.DISCONNECTED else state
         ScaleLinkEvent.CONNECT_REQUEST ->
-            if (state == ScaleConnectionState.DISCONNECTED || state == ScaleConnectionState.SCANNING) {
+            if (acceptsScaleConnect(state)) {
                 ScaleConnectionState.CONNECTING
             } else {
                 state

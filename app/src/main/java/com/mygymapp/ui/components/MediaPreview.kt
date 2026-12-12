@@ -1,7 +1,7 @@
 package com.mygymapp.ui.components
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -139,7 +139,7 @@ private fun YouTubeThumbnail(videoId: String, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .heightIn(max = 240.dp)
             .clickable {
-                val uri = Uri.parse("https://www.youtube.com/watch?v=$videoId")
+                val uri = "https://www.youtube.com/watch?v=$videoId".toUri()
                 try {
                     CustomTabsIntent.Builder()
                         .setShowTitle(true)

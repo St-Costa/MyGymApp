@@ -151,11 +151,9 @@ class SupersetViewModel @Inject constructor(
             // screen, so stamping them together is what lets the section estimate count the
             // chain once instead of once per member.
             if (loadedSession != null) {
-                val started = loadedSession.withExercisesStarted(
-                    exerciseIds,
-                    LocalDateTime.now().toString(),
-                )
-                if (started !== loadedSession) loadedSession = workoutRepository.save(started)
+                loadedSession = workoutRepository.updateSession(sessionId) { fresh ->
+                    fresh.withExercisesStarted(exerciseIds, LocalDateTime.now().toString())
+                }
             }
             val session = loadedSession
             currentSession = session
@@ -495,7 +493,7 @@ class SupersetViewModel @Inject constructor(
         markCompletionAndSave {
             if (session != null) {
                 session.buildUpdatedSession(sets, completed = true)
-                    .let { workoutRepository.save(it) }
+                    .let { workoutRepository.saveExerciseSlots(it, exerciseIds.toSet()) }
             }
         }
     }
@@ -526,8 +524,6 @@ class SupersetViewModel @Inject constructor(
         viewModelScope.launch {
             val oldExerciseId = exerciseIds.getOrNull(memberIndex) ?: return@launch
             val newExercise = exerciseRepository.getById(newExerciseId) ?: return@launch
-            val fresh = workoutRepository.getSession(sessionId, LocalDate.now())
-                ?: currentSession ?: return@launch
             // Per-member untouched: same signal the "Salta" label uses —
             // a STRETCH member counts as touched once any of its sets is toggled done.
             val untouched = _uiState.value.sets
@@ -536,11 +532,12 @@ class SupersetViewModel @Inject constructor(
                     it.repsTouched || it.weightTouched ||
                         (it.exerciseType == ExerciseType.STRETCH && it.done)
                 }
-            val updated = fresh.withExerciseSwitched(
-                oldExerciseId, newExercise, allowDiscardRecordedSets = untouched,
-            )
-            if (updated === fresh) return@launch
-            workoutRepository.save(updated)
+            val updated = workoutRepository.updateSession(sessionId) { fresh ->
+                fresh.withExerciseSwitched(
+                    oldExerciseId, newExercise, allowDiscardRecordedSets = untouched,
+                )
+            } ?: return@launch
+            if (updated.exercises.none { it.exerciseId == newExerciseId && it.substitutedFor == oldExerciseId }) return@launch
             currentSession = updated
             markSwitched()
             _switchedMember.value = memberIndex to newExerciseId
@@ -552,16 +549,13 @@ class SupersetViewModel @Inject constructor(
         super.onCleared()
     }
 
-    override fun saveProgressOnExit() {
+    override suspend fun saveProgressOnExit() {
         val sets = _uiState.value.sets
         val session = currentSession
         crumb("exit without completing superset $exerciseIds")
-        clearScope.launch {
-            if (session != null) {
-                session.buildUpdatedSession(sets, completed = false)
-                    .let { workoutRepository.save(it) }
-            }
-            clearScope.cancel()
+        if (session != null) {
+            session.buildUpdatedSession(sets, completed = false)
+                .let { workoutRepository.saveExerciseSlots(it, exerciseIds.toSet()) }
         }
     }
 

@@ -160,6 +160,7 @@ class BackupVerifier @Inject constructor(
             val b = it.readBytes()
             Local(it, b, repoLedgerRepository.hashOf(b))
         }
+        val expectedRows = repoLedgerRepository.getAll().associateBy { it.relPath }
         val toPush = locals.filter { manifest0[rel(it.file)] != it.hash }
 
         // 2. Push the diffs in ONE bulk request (one server-side git commit). First
@@ -218,7 +219,10 @@ class BackupVerifier @Inject constructor(
 
         // Keep the local ledger in step with the server for files we just pushed OK.
         runCatching {
-            for (l in toPush) if (rel(l.file) in pushedRel) repoLedgerRepository.markRestored(rel(l.file), l.hash)
+            for (l in toPush) if (rel(l.file) in pushedRel) {
+                expectedRows[rel(l.file)]?.takeIf { it.op == "upsert" && it.contentHash == l.hash }
+                    ?.let { repoLedgerRepository.markSent(it, l.hash) }
+            }
         }
 
         // 3. Re-fetch the manifest, verify exercise/routine bytes, count sessions.

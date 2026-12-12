@@ -132,6 +132,7 @@ class StrengthExerciseViewModel @Inject constructor(
     val uiState: StateFlow<StrengthExerciseUiState> = _uiState
 
     private var currentSession: WorkoutSession? = null
+    private var structureSave: kotlinx.coroutines.Job? = null
 
     init {
         viewModelScope.launch {
@@ -144,11 +145,9 @@ class StrengthExerciseViewModel @Inject constructor(
             // skipped slot starts a fresh window (withExercisesStarted handles that) so idle
             // time between visits is not billed to the exercise in the section estimates.
             if (loadedSession != null) {
-                val started = loadedSession.withExerciseStarted(
-                    exerciseId,
-                    java.time.LocalDateTime.now().toString(),
-                )
-                if (started !== loadedSession) loadedSession = workoutRepository.save(started)
+                loadedSession = workoutRepository.updateSession(sessionId) { fresh ->
+                    fresh.withExerciseStarted(exerciseId, java.time.LocalDateTime.now().toString())
+                }
             }
             val session = loadedSession
             currentSession = session
@@ -430,35 +429,28 @@ class StrengthExerciseViewModel @Inject constructor(
         truncateNeutralSessionSet()
     }
 
-    /** Appends a neutral (no recorded data) set to this slot on disk — see [addSet]. */
-    private fun appendNeutralSessionSet() {
-        val exercise = _uiState.value.exercise ?: return
-        viewModelScope.launch {
-            val fresh = workoutRepository.getSession(sessionId, java.time.LocalDate.now())
-                ?: currentSession ?: return@launch
-            val entry = fresh.exercises.find { it.exerciseId == exerciseId } ?: return@launch
-            val saved = workoutRepository.save(
-                fresh.withExerciseSetsOnExit(
-                    exerciseId,
-                    entry.sets + ExerciseSet.Strength(isBodyweight = exercise.isBodyweight),
-                )
-            )
-            currentSession = saved
-        }
-    }
+    /** Serialize the durable set-count changes in tap order, off the UI thread. */
+    private fun appendNeutralSessionSet() = persistSetCount()
+    private fun truncateNeutralSessionSet() = persistSetCount()
 
-    /** Drops the trailing neutral set on disk — see [removeLastSet]. Never touches recorded data. */
-    private fun truncateNeutralSessionSet() {
-        viewModelScope.launch {
-            val fresh = workoutRepository.getSession(sessionId, java.time.LocalDate.now())
-                ?: currentSession ?: return@launch
-            val entry = fresh.exercises.find { it.exerciseId == exerciseId } ?: return@launch
-            val last = entry.sets.lastOrNull() as? ExerciseSet.Strength ?: return@launch
-            if (last.reps != 0 || last.weight != 0.0) return@launch
-            val saved = workoutRepository.save(
-                fresh.withExerciseSetsOnExit(exerciseId, entry.sets.dropLast(1))
-            )
-            currentSession = saved
+    private fun persistSetCount() {
+        val desiredCount = _uiState.value.sets.size
+        val exercise = _uiState.value.exercise ?: return
+        val previous = structureSave
+        structureSave = clearScope.launch {
+            previous?.join()
+            workoutRepository.updateSession(sessionId) { fresh ->
+                val entry = fresh.exercises.find { it.exerciseId == exerciseId }
+                if (entry == null || !entry.isUntouched()) return@updateSession fresh
+                val sets = entry.sets.toMutableList()
+                while (sets.size < desiredCount) sets += ExerciseSet.Strength(isBodyweight = exercise.isBodyweight)
+                while (sets.size > desiredCount) {
+                    val last = sets.last() as? ExerciseSet.Strength ?: break
+                    if (last.reps != 0 || last.weight != 0.0) break
+                    sets.removeAt(sets.lastIndex)
+                }
+                fresh.withExerciseSetsOnExit(exerciseId, sets)
+            }
         }
     }
 
@@ -545,6 +537,7 @@ class StrengthExerciseViewModel @Inject constructor(
         val anyTouched = touched.isNotEmpty()
         crumb("complete $exerciseId (touched=$touched, sets=${sets.size})")
         markCompletionAndSave {
+            structureSave?.join()
             if (session != null) {
                 val performedSets = buildStrengthSets(
                     sets.filterIndexed { i, _ -> i in touched },
@@ -564,7 +557,7 @@ class StrengthExerciseViewModel @Inject constructor(
                         )
                     } else ex
                 }
-                workoutRepository.save(session.copy(exercises = exercises))
+                workoutRepository.saveExerciseSlots(session.copy(exercises = exercises), setOf(exerciseId))
             }
         }
     }
@@ -586,14 +579,13 @@ class StrengthExerciseViewModel @Inject constructor(
         crumb("switch $exerciseId → $newExerciseId")
         viewModelScope.launch {
             val newExercise = exerciseRepository.getById(newExerciseId) ?: return@launch
-            val fresh = workoutRepository.getSession(sessionId, java.time.LocalDate.now())
-                ?: currentSession ?: return@launch
             val untouched = !_uiState.value.sets.anyTouched()
-            val updated = fresh.withExerciseSwitched(
-                exerciseId, newExercise, allowDiscardRecordedSets = untouched,
-            )
-            if (updated === fresh) return@launch // no longer eligible — ignore stale result
-            workoutRepository.save(updated)
+            val updated = workoutRepository.updateSession(sessionId) { fresh ->
+                fresh.withExerciseSwitched(
+                    exerciseId, newExercise, allowDiscardRecordedSets = untouched,
+                )
+            } ?: return@launch
+            if (updated.exercises.none { it.exerciseId == newExerciseId && it.substitutedFor == exerciseId }) return@launch
             currentSession = updated
             // This VM instance's own slot is gone now; nothing left to save from onCleared().
             markSwitched()
@@ -601,7 +593,7 @@ class StrengthExerciseViewModel @Inject constructor(
         }
     }
 
-    override fun saveProgressOnExit() {
+    override suspend fun saveProgressOnExit() {
         // Back-navigation without completing: save current progress — but only real input.
         // Untouched sets keep whatever was on disk at entry (zeros for a fresh slot) via
         // mergeExitSets, so a zero-touch visit can't fabricate recorded data and lock the
@@ -610,18 +602,19 @@ class StrengthExerciseViewModel @Inject constructor(
         val sets = _uiState.value.sets
         val session = currentSession
         crumb("exit without completing $exerciseId")
-        val entrySets = session?.exercises?.find { it.exerciseId == exerciseId }?.sets
-            ?.filterIsInstance<ExerciseSet.Strength>() ?: emptyList()
-        clearScope.launch {
-            if (session != null) {
-                val builtSets = buildStrengthSets(sets, session.date)
-                val exitSets = builtSets.mapIndexed { i, built ->
-                    val touched = sets.getOrNull(i)?.let { it.repsTouched || it.weightTouched } ?: true
-                    mergeExitSets(built, touched, completed = false, entrySets.getOrNull(i))
-                }
-                workoutRepository.save(session.withExerciseSetsOnExit(exerciseId, exitSets))
+        structureSave?.join()
+        if (session != null) {
+            // Structural saves may have added neutral rows after this VM loaded.
+            val latest = workoutRepository.getSession(sessionId, java.time.LocalDate.parse(session.date))
+                ?: return
+            val entrySets = latest.exercises.find { it.exerciseId == exerciseId }?.sets
+                ?.filterIsInstance<ExerciseSet.Strength>().orEmpty()
+            val builtSets = buildStrengthSets(sets, session.date)
+            val exitSets = builtSets.mapIndexed { i, built ->
+                val touched = sets.getOrNull(i)?.let { it.repsTouched || it.weightTouched } ?: true
+                mergeExitSets(built, touched, completed = false, entrySets.getOrNull(i))
             }
-            clearScope.cancel()
+            workoutRepository.saveExerciseSlots(session.withExerciseSetsOnExit(exerciseId, exitSets), setOf(exerciseId))
         }
     }
 

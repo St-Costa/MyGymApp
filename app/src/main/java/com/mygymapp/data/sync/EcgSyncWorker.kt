@@ -115,7 +115,7 @@ class EcgSyncWorker @AssistedInject constructor(
                     "ecg file and session not found on disk"
                 }
                 appLogger.w(TAG, "Sync dead: ECG ${entry.sessionId} ($reason) — dropping ledger entry")
-                ledger.markDead(entry.sessionId, reason)
+                ledger.markDead(entry.sessionId, reason, expected = entry)
                 continue
             }
 
@@ -124,7 +124,7 @@ class EcgSyncWorker @AssistedInject constructor(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 appLogger.w(TAG, "ECG compress failed for ${entry.sessionId}: ${e.message}")
-                ledger.markFailed(entry.sessionId, "compress failed: ${e.message}")
+                ledger.markFailed(entry, "compress failed: ${e.message}")
                 anyFailure = true
                 continue
             }
@@ -141,21 +141,21 @@ class EcgSyncWorker @AssistedInject constructor(
                 compressedBytes = compressed,
             ) }) {
                 is SyncResult.Success -> {
-                    ledger.markSent(entry.sessionId)
+                    val accepted = ledger.markSent(entry, currentHash)
                     // Deletion moved here from ActiveRoutineViewModel — only after a
                     // confirmed upload, not on local-analysis success (see class doc).
-                    polarManager.deleteEcgFile(entry.sessionId)
-                    appLogger.i(TAG, "Synced ECG ${entry.sessionId}: ${result.status}, raw file deleted")
+                    if (accepted) polarManager.deleteEcgFile(entry.sessionId) else anyFailure = true
+                    appLogger.i(TAG, "Synced ECG ${entry.sessionId}: ${result.status}, raw ${if (accepted) "queued for deletion" else "retained for newer pending entry"}")
                 }
                 is SyncResult.Failure -> {
-                    ledger.markFailed(entry.sessionId, result.reason)
+                    ledger.markFailed(entry, result.reason)
                     appLogger.w(TAG, "ECG sync failed for ${entry.sessionId}: ${result.reason}")
                     anyFailure = true
                 }
             }
         }
 
-        if (anyFailure) Result.retry() else Result.success()
+        if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
     }
 
     object Scheduler {

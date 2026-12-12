@@ -1,6 +1,7 @@
 package com.mygymapp.data
 
 import android.content.Context
+import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -29,10 +30,10 @@ class PowerliftingScheduleRepository @Inject constructor(
     fun intervalWeeks(): Int = prefs.getInt("intervalWeeks", 4)
 
     fun save(anchorMonday: LocalDate?, intervalWeeks: Int) {
-        prefs.edit()
-            .putString("anchorMonday", anchorMonday?.toString())
-            .putInt("intervalWeeks", intervalWeeks.coerceAtLeast(1))
-            .apply()
+        prefs.edit {
+            putString("anchorMonday", anchorMonday?.toString())
+            putInt("intervalWeeks", intervalWeeks.coerceAtLeast(1))
+        }
     }
 
     /** True if [date]'s week is a powerlifting week given the configured anchor + interval. */

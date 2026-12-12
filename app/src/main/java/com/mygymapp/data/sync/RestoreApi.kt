@@ -39,7 +39,7 @@ sealed class RestoreResult {
      * to persist and send back as `?since=` next time.
      */
     data class Tarball(val manifestSha: String, val members: List<TarballMember>) : RestoreResult()
-    data class Failure(val reason: String) : RestoreResult()
+    data class Failure(val reason: String, val splitToFit: Boolean = false) : RestoreResult()
 }
 
 /**
@@ -55,6 +55,7 @@ sealed class RestoreResult {
 class RestoreApi @Inject constructor() {
 
     private val client = SyncHttpClients.restore
+    private val limits = RestoreReadLimits()
 
     fun fetchManifest(serverUrl: String, bearerToken: String): RestoreResult {
         return try {
@@ -99,7 +100,8 @@ class RestoreApi @Inject constructor() {
                 if (!response.isSuccessful) {
                     return RestoreResult.Failure("HTTP ${response.code} per $relPath")
                 }
-                val bytes = response.body?.bytes() ?: ByteArray(0)
+                val bytes = response.body?.byteStream()?.let { readRestoreBytes(it, limits.maxMemberBytes) }
+                    ?: ByteArray(0)
                 RestoreResult.FileBytes(relPath, bytes)
             }
         } catch (e: Exception) {
@@ -133,10 +135,12 @@ class RestoreApi @Inject constructor() {
                 }
                 val respBody = response.body ?: return RestoreResult.Failure("Empty response from /v1/repo/files")
                 val out = ArrayList<BatchFile>(relPaths.size)
+                var retainedBytes = 0L
                 MultipartReader(respBody).use { reader ->
                     var part = reader.nextPart()
                     var idx = 0
                     while (part != null) {
+                        if (idx >= relPaths.size) throw java.io.IOException("Unexpected extra restore part")
                         // Prefer the part's own name (Content-Disposition name="<relPath>"),
                         // fall back to positional alignment with the request.
                         val name = part.headers["Content-Disposition"]
@@ -145,7 +149,9 @@ class RestoreApi @Inject constructor() {
                             ?: relPaths.getOrNull(idx) ?: "?"
                         val present = part.headers["X-Status"].equals("present", ignoreCase = true)
                         val hash = part.headers["X-Content-SHA256"]
-                        val bytes = part.body.readByteArray()
+                        val budget = minOf(limits.maxMemberBytes.toLong(), limits.maxTotalBytes - retainedBytes).toInt()
+                        val bytes = readRestoreBytes(part.body.inputStream(), budget)
+                        retainedBytes += bytes.size
                         out += BatchFile(name, if (present) bytes else null, hash)
                         part = reader.nextPart()
                         idx++
@@ -155,7 +161,7 @@ class RestoreApi @Inject constructor() {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            RestoreResult.Failure("${e.javaClass.simpleName}: ${e.message}")
+            RestoreResult.Failure("${e.javaClass.simpleName}: ${e.message}", splitToFit = e is RestoreLimitException)
         }
     }
 

@@ -57,7 +57,7 @@ object VtrumpSenheProtocol {
         val accuracyRaw = (payload[7].toInt() and 0xFF) shr 4
         val unitCode = payload[7].toInt() and 0x0F
         val weightRaw = ((payload[8].toInt() and 0xFF) shl 8) or (payload[9].toInt() and 0xFF)
-        val unit = DisplayUnit.fromCode(unitCode)
+        val unit = DisplayUnit.fromCode(unitCode) ?: return null
         // The raw value is expressed in the frame's display unit — convert to kg, since
         // every downstream consumer (ScaleReading.weightKg, UserProfile.weightKg, Keytel
         // calories) assumes kilograms. Saving an lb reading raw used to 2.2x the weight.
@@ -99,11 +99,12 @@ enum class DisplayUnit {
     ;
 
     companion object {
-        fun fromCode(code: Int): DisplayUnit = when (code) {
+        fun fromCode(code: Int): DisplayUnit? = when (code) {
             0 -> JIN
+            1 -> KG
             2 -> LB
             3 -> STONE
-            else -> KG
+            else -> null
         }
     }
 

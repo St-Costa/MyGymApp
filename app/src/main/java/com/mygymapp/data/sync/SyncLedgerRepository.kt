@@ -114,23 +114,23 @@ class SyncLedgerRepository @Inject constructor(
 
     private fun writeAllUnlocked(entries: Map<String, SyncLedgerEntry>) {
         val sb = StringBuilder()
-        sb.appendLine("sessions:")
+        sb.appendLine(if (entries.isEmpty()) "sessions: {}" else "sessions:")
         for ((sessionId, entry) in entries) {
             // Quoted: an all-digit sessionId (e.g. "82676173") is otherwise parsed back
             // as a YAML Integer key instead of a String, crashing readAllUnlocked's
             // `for ((sessionId, raw) in sessionsMap)` with a ClassCastException the next
             // time the ledger is read (hit in practice via "Resync all" — enough sessions
             // pushes the odds of an all-digit 8-hex ID up fast).
-            sb.appendLine("  \"$sessionId\":")
-            sb.appendLine("    relPath: \"${entry.relPath}\"")
+            sb.appendLine("  \"${escapeLedgerString(sessionId)}\":")
+            sb.appendLine("    relPath: \"${escapeLedgerString(entry.relPath)}\"")
             sb.appendLine("    status: ${entry.status.name}")
             sb.appendLine("    attempts: ${entry.attempts}")
-            sb.appendLine("    lastAttemptAt: \"${entry.lastAttemptAt}\"")
-            sb.appendLine("    lastError: \"${entry.lastError.replace("\"", "'")}\"")
-            sb.appendLine("    contentHash: \"${entry.contentHash}\"")
+            sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
+            sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
+            sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
             sb.appendLine("    bytesSent: ${entry.bytesSent}")
             sb.appendLine("    durationMs: ${entry.durationMs}")
-            sb.appendLine("    serverStatus: \"${entry.serverStatus}\"")
+            sb.appendLine("    serverStatus: \"${escapeLedgerString(entry.serverStatus)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -176,26 +176,43 @@ class SyncLedgerRepository @Inject constructor(
         }
     }
 
+    /** Recover a durable registered session after a kill between save and enqueue. */
+    suspend fun ensureQueued(sessionId: String, relPath: String, file: File) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            val hash = hashOf(file)
+            val existing = all[sessionId]
+            if (existing?.contentHash == hash && existing.relPath == relPath) return@withLock
+            all[sessionId] = SyncLedgerEntry(sessionId = sessionId, relPath = relPath, contentHash = hash)
+            writeAllUnlocked(all)
+        }
+    }
+
     suspend fun markSent(
-        sessionId: String,
+        expected: SyncLedgerEntry,
+        deliveredHash: String = expected.contentHash,
         bytesSent: Long = 0,
         durationMs: Long = 0,
         serverStatus: String = "",
     ) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val sessionId = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[sessionId] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock
+            val existing = all[sessionId] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock false
             all[sessionId] = existing.copy(
                 status = SyncStatus.SENT,
                 attempts = existing.attempts + 1,
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
+                contentHash = deliveredHash,
                 bytesSent = bytesSent,
                 durationMs = durationMs,
                 serverStatus = serverStatus,
             )
             writeAllUnlocked(all)
+            true
         }
     }
 
@@ -205,10 +222,11 @@ class SyncLedgerRepository @Inject constructor(
      * radio on a file that can never come back — EXPIRED drops it from `getPending()` with
      * the reason recorded. Same terminal state the ECG pipeline uses for missing files.
      */
-    suspend fun markDead(sessionId: String, reason: String) = withContext(Dispatchers.IO) {
+    suspend fun markDead(sessionId: String, reason: String, expected: SyncLedgerEntry? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
             val existing = all[sessionId] ?: return@withLock
+            if (expected != null && existing != expected) return@withLock
             if (!existing.status.canTransitionTo(SyncStatus.EXPIRED)) return@withLock
             all[sessionId] = existing.copy(
                 status = SyncStatus.EXPIRED,
@@ -220,11 +238,13 @@ class SyncLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markFailed(sessionId: String, error: String) = withContext(Dispatchers.IO) {
+    suspend fun markFailed(expected: SyncLedgerEntry, error: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val sessionId = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[sessionId] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock
+            val existing = all[sessionId] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock false
             all[sessionId] = existing.copy(
                 status = SyncStatus.FAILED,
                 attempts = existing.attempts + 1,
@@ -236,6 +256,7 @@ class SyncLedgerRepository @Inject constructor(
                 lastError = error.take(500).replace(Regex("[\\r\\n]+"), " "),
             )
             writeAllUnlocked(all)
+            true
         }
     }
 

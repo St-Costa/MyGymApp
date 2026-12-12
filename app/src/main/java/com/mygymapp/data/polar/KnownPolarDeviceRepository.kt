@@ -1,6 +1,7 @@
 package com.mygymapp.data.polar
 
 import android.content.Context
+import androidx.core.content.edit
 import com.mygymapp.data.device.KnownDeviceBackupRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -25,17 +26,23 @@ class KnownPolarDeviceRepository @Inject constructor(
         // Post-reinstall: prefs are empty but the mirror file may have come back via the
         // tar backup or a server "Ripristina" — heal prefs so scanning auto-connects.
         return deviceBackup.snapshot()?.polarDeviceId?.also {
-            prefs.edit().putString("deviceId", it).apply()
+            prefs.edit {
+                putString("deviceId", it)
+            }
         }
     }
 
     fun setKnownDeviceId(deviceId: String) {
-        prefs.edit().putString("deviceId", deviceId).apply()
+        prefs.edit {
+            putString("deviceId", deviceId)
+        }
         deviceBackup.savePolarSoon(deviceId)
     }
 
     fun forget() {
-        prefs.edit().remove("deviceId").apply()
+        prefs.edit {
+            remove("deviceId")
+        }
         deviceBackup.savePolarSoon(null)
     }
 
@@ -46,7 +53,9 @@ class KnownPolarDeviceRepository @Inject constructor(
     fun healFromBackup() {
         if (prefs.contains("deviceId")) return
         deviceBackup.snapshot()?.polarDeviceId?.let {
-            prefs.edit().putString("deviceId", it).apply()
+            prefs.edit {
+                putString("deviceId", it)
+            }
         }
     }
 }

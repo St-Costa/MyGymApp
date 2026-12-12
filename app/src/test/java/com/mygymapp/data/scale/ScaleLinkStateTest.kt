@@ -46,11 +46,20 @@ class ScaleLinkStateTest {
 
     @Test
     fun `connect proceeds from idle or scanning, refused otherwise`() {
+        assertTrue(acceptsScaleConnect(D))
+        assertTrue(acceptsScaleConnect(S))
+        assertFalse(acceptsScaleConnect(C))
+        assertFalse(acceptsScaleConnect(O))
         assertEquals(C, reduceScaleLink(D, ScaleLinkEvent.CONNECT_REQUEST))
         // SCANNING is stopped first by connectToDevice, then this arm runs.
         assertEquals(C, reduceScaleLink(S, ScaleLinkEvent.CONNECT_REQUEST))
         assertEquals(C, reduceScaleLink(C, ScaleLinkEvent.CONNECT_REQUEST))
         assertEquals(O, reduceScaleLink(O, ScaleLinkEvent.CONNECT_REQUEST))
+    }
+
+    @Test fun `connection timeout and subscription failure release the connection`() {
+        assertEquals(D, reduceScaleLink(C, ScaleLinkEvent.CONNECT_TIMEOUT))
+        assertEquals(D, reduceScaleLink(C, ScaleLinkEvent.SUBSCRIPTION_FAILED))
     }
 
     @Test

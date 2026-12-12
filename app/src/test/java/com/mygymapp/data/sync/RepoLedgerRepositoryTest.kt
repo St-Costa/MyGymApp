@@ -45,7 +45,7 @@ class RepoLedgerRepositoryTest {
     fun `requeueIfChanged is a no-op once the exact content is SENT`() = runBlocking {
         val path = "routines/pull-rt-71284f58.md"
         ledger.requeueIfChanged(path, bytes("same"))
-        ledger.markSent(path)
+        ledger.markSent(ledger.getPending().single { it.relPath == path })
 
         ledger.requeueIfChanged(path, bytes("same"))
 
@@ -57,7 +57,7 @@ class RepoLedgerRepositoryTest {
     fun `requeueIfChanged re-queues when SENT content then changes`() = runBlocking {
         val path = "exercises/squat-ex-11112222.md"
         ledger.requeueIfChanged(path, bytes("v1"))
-        ledger.markSent(path)
+        ledger.markSent(ledger.getPending().single { it.relPath == path })
 
         ledger.requeueIfChanged(path, bytes("v2"))
 
@@ -82,7 +82,7 @@ class RepoLedgerRepositoryTest {
     fun `markDeleted then markSent moves to DELETED_SENT and out of pending`() = runBlocking {
         val path = "routines/gone-rt-99998888.md"
         ledger.markDeleted(path, "sha256:h")
-        ledger.markSent(path)
+        ledger.markSent(ledger.getPending().single { it.relPath == path })
 
         assertEquals(SyncStatus.DELETED_SENT, ledger.getAll().single().status)
         assertTrue(ledger.getPending().isEmpty())
@@ -103,7 +103,7 @@ class RepoLedgerRepositoryTest {
     fun `failed upsert becomes FAILED but stays retryable`() = runBlocking {
         val path = "exercises/x-ex-00001111.md"
         ledger.requeueIfChanged(path, bytes("v1"))
-        ledger.markFailed(path, "HTTP 500: boom\nstacktrace line")
+        ledger.markFailed(ledger.getPending().single { it.relPath == path }, "HTTP 500: boom\nstacktrace line")
 
         val e = ledger.getAll().single()
         assertEquals(SyncStatus.FAILED, e.status)
@@ -115,7 +115,7 @@ class RepoLedgerRepositoryTest {
     fun `failed delete stays DELETED_PENDING`() = runBlocking {
         val path = "routines/r-rt-22223333.md"
         ledger.markDeleted(path, "sha256:h")
-        ledger.markFailed(path, "network")
+        ledger.markFailed(ledger.getPending().single { it.relPath == path }, "network")
 
         assertEquals(SyncStatus.DELETED_PENDING, ledger.getAll().single().status)
     }
@@ -124,7 +124,7 @@ class RepoLedgerRepositoryTest {
     fun `ledger round-trips through YAML with a slash-and-dash relPath key`() = runBlocking {
         val path = "exercises/incline-db-press-ex-0f1e2d3c.md"
         ledger.requeueIfChanged(path, bytes("payload"))
-        ledger.markFailed(path, "HTTP 422")
+        ledger.markFailed(ledger.getPending().single { it.relPath == path }, "HTTP 422")
 
         // Fresh instance over the same dir — forces a real file read.
         val reopened = RepoLedgerRepository(FileManager(tmp))

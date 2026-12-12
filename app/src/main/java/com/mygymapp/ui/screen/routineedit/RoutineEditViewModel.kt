@@ -24,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.mygymapp.data.util.SaveOnce
+import com.mygymapp.data.util.AppLogger
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 
 data class RoutineExerciseUi(
@@ -44,6 +47,7 @@ data class RoutineEditUiState(
     val exercises: List<RoutineExerciseUi> = emptyList(),
     val isNew: Boolean = true,
     val deleted: Boolean = false,
+    val saveError: String? = null,
     /** True for the reserved "Fixed daily exercise" container (no warmup line, locked name/day). */
     val isFixedDaily: Boolean = false,
     /** Number of leading exercises above the warmup line (positional divider). */
@@ -213,6 +217,7 @@ class RoutineEditViewModel @Inject constructor(
     private val routineRepository: RoutineRepository,
     private val exerciseRepository: ExerciseRepository,
     private val dataChangedSignal: DataChangedSignal,
+    private val appLogger: AppLogger,
 ) : ViewModel() {
 
     private val routineId: String? = savedStateHandle.get<String>("id")?.takeIf { it.isNotBlank() }
@@ -410,37 +415,31 @@ class RoutineEditViewModel @Inject constructor(
     }
 
     // Called from the Screen's back button / BackHandler before popBackStack().
-    // Single-flight guard: the back-tap path (saveNow) and the teardown path (onCleared)
-    // can overlap — without it two saves race on the same routine file, last-writer-wins.
-    private val saveLock = Any()
-    private var saveClaimed = false
-    private fun claimSave(): Boolean = synchronized(saveLock) {
-        if (saveClaimed) return false
-        saveClaimed = true
-        return true
-    }
-    suspend fun saveNow() {
-        if (!claimSave()) return
-        val state = _uiState.value
-        if (state.name.isBlank() || state.deleted) return
-        val routine = buildRoutine(state)
-        routineRepository.save(routine)
-        dataChangedSignal.notifyRoutinesChanged()
+    private val saveGate = SaveOnce()
+
+    suspend fun saveNow(): Boolean {
+        return try {
+            saveGate.save {
+                val state = _uiState.value
+                if (state.name.isNotBlank() && !state.deleted) {
+                    val saved = routineRepository.save(buildRoutine(state))
+                    _uiState.value = _uiState.value.copy(id = saved.id, isNew = false)
+                    dataChangedSignal.notifyRoutinesChanged()
+                }
+                _uiState.value = _uiState.value.copy(saveError = null)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            appLogger.e("RoutineEdit", "Save failed", e)
+            _uiState.value = _uiState.value.copy(saveError = "Could not save. Please retry Back.")
+            false
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
-        if (!claimSave()) return
-        val state = _uiState.value
-        if (state.name.isBlank() || state.deleted) return
         clearScope.launch {
-            try {
-                val routine = buildRoutine(state)
-                routineRepository.save(routine)
-                dataChangedSignal.notifyRoutinesChanged()
-            } finally {
-                clearScope.cancel()
-            }
+            try { saveNow() } finally { clearScope.cancel() }
         }
     }
 

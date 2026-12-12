@@ -119,7 +119,7 @@ fun RoutineEditScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val navigateBack: () -> Unit = { scope.launch { viewModel.saveNow(); onBack() } }
+    val navigateBack: () -> Unit = { scope.launch { if (viewModel.saveNow()) onBack() } }
     BackHandler { navigateBack() }
 
     // One-shot: collect the deletion event, don't observe the boolean flag.
@@ -170,6 +170,9 @@ fun RoutineEditScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            uiState.saveError?.let { error ->
+                Text(error, color = MaterialTheme.colorScheme.error)
+            }
             Spacer(modifier = Modifier.height(8.dp))
 
             OutlinedTextField(

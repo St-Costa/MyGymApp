@@ -72,7 +72,7 @@ class LedgerDeadLetterTest {
     fun `FAILED stays retryable after the dead-letter change`() = runBlocking {
         val ledger = SyncLedgerRepository(FileManager(tmp))
         ledger.enqueue("abcd1234", "2026/10/f.md", sessionFile())
-        ledger.markFailed("abcd1234", "HTTP 500")
+        ledger.markFailed(ledger.getPending().single { it.sessionId == "abcd1234" }, "HTTP 500")
 
         assertEquals(SyncStatus.FAILED, ledger.getPending().single().status)
     }

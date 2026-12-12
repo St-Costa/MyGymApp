@@ -22,6 +22,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +60,12 @@ fun StretchExerciseScreen(
     viewModel: StretchExerciseViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val savePending by viewModel.savePending.collectAsState()
+    val saveError by viewModel.saveError.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    BackHandler { viewModel.requestExit() }
+    LaunchedEffect(Unit) { viewModel.exitSavedEvent.collect { onBack() } }
+    LaunchedEffect(saveError) { saveError?.let { snackbar.showSnackbar(it) } }
     // One-shot: collect the completion event, don't observe the boolean flag (a
     // LaunchedEffect(flag) can re-fire navigation on recompositions with flag=true).
     LaunchedEffect(Unit) {
@@ -71,16 +80,17 @@ fun StretchExerciseScreen(
     val anyDone = uiState.sets.any { it.done }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text(uiState.exercise?.name ?: "Exercise") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = viewModel::requestExit) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    if (uiState.switchEligible && !anyDone) {
+                    if (!savePending && uiState.switchEligible && !anyDone) {
                         IconButton(onClick = {
                             val exercise = uiState.exercise ?: return@IconButton
                             onSwitchExercise(
@@ -96,7 +106,7 @@ fun StretchExerciseScreen(
             )
         },
     ) { padding ->
-        if (uiState.isLoading) {
+        if (uiState.isLoading || savePending) {
             FullscreenLoading(padding)
         } else {
             Column(

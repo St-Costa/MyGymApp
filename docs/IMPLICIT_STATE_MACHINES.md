@@ -1,5 +1,19 @@
 # Implicit state machines — inventory
 
+> **Current status — Phase 209:** the priority tables and the second sweep below
+> describe historical findings/decisions, not a current list of open bugs. Use
+> [AUDIT-2026-12-12.md](AUDIT-2026-12-12.md) for all 29 areas and implementation
+> status. The follow-up fixes conditional sync receipts, awaited session finalization,
+> editor save gates, atomic slot mutations, restore coherence and scale connection
+> effects/timeouts. HR now has a first-sample watchdog. ECG preserves its first
+> contiguous raw segment; complete resumed recording still requires gap support
+> in the server format. Pure extraction alone did not validate those integrations.
+> Phase 209 additionally reproduces and fixes stale visit writes (ISM-03), concurrent
+> Home scheduling/publication (ISM-23), and partial/unbounded restore reads (ISM-24).
+> `Exiting(job)` joins `Completing(job)` in the exercise save protocol; explicit Back
+> navigates only on the saved event, failures return to Idle for retry. Hardware
+> threading and actual UI lifecycle remain unverified; see the audit follow-up.
+
 Read-only audit (2026-11-08). No behavior changed. Purpose: list every place where
 the app behaves like a finite state machine but the states/transitions are not
 reified in a single type — so a later pass can prioritize and make them explicit

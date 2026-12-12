@@ -115,6 +115,9 @@ class PolarStreamingService : Service() {
          * teardown: [stop] can silently fail when the app is backgrounded and the strap is
          * powered off, which used to leave the "XX BPM" notification stuck on screen.
          */
+        // Lint mistakes Context.stopService(Intent) for a callback-removal API.
+        // Android matches the Intent's service component, not the Intent object's identity.
+        @android.annotation.SuppressLint("ImplicitSamInstance")
         fun forceStop(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm?.cancel(NOTIFICATION_ID)

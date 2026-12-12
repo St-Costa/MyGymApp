@@ -32,7 +32,7 @@ class RoutineRepository @Inject constructor(
 ) {
     private val cache = ConcurrentHashMap<String, Routine>()
     private val mutex = Mutex()
-    private var loaded = false
+    @Volatile private var loaded = false
 
     private fun routinesDir(): File = fileManager.getDir("routines")
 
@@ -55,11 +55,13 @@ class RoutineRepository @Inject constructor(
     }
 
     suspend fun save(routine: Routine): Routine = withContext(Dispatchers.IO) {
+        ensureLoaded()
         var nameChanged = false
         var newRelPath = ""
         var newBytes: ByteArray? = null
         var obsoleteRelPath: String? = null
         var obsoleteHash = ""
+        var obsoleteFile: File? = null
         val saved = mutex.withLock {
             val now = LocalDateTime.now().toString()
             val updated = if (routine.id.isBlank()) {
@@ -81,14 +83,14 @@ class RoutineRepository @Inject constructor(
                 if (oldFileName != fileName) {
                     val oldFile = File(routinesDir(), "$oldFileName.md")
                     if (oldFile.exists()) obsoleteHash = repoLedgerRepository.hashOf(oldFile)
-                    oldFile.delete()
+                    obsoleteFile = oldFile
                     obsoleteRelPath = "routines/$oldFileName.md"
                 }
                 nameChanged = oldRoutine.name != updated.name
             }
 
             val markdown = RoutineParser.toMarkdown(updated)
-            AtomicFiles.writeTextAtomically(file, markdown)
+            AtomicFiles.writeRenamedText(file, markdown, obsoleteFile)
             cache[updated.id] = updated
             newRelPath = "routines/$fileName.md"
             newBytes = markdown.toByteArray()
@@ -110,6 +112,7 @@ class RoutineRepository @Inject constructor(
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        ensureLoaded()
         if (id == FIXED_DAILY_ROUTINE_ID) return@withContext
         var deletedRelPath: String? = null
         var deletedHash = ""
@@ -161,26 +164,35 @@ class RoutineRepository @Inject constructor(
         fixedRoutines
     }
 
+    suspend fun reload() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            cache.clear()
+            loaded = false
+            loadUnlocked()
+        }
+    }
+
     private suspend fun ensureLoaded() {
         if (loaded) return
-        mutex.withLock {
-            if (loaded) return
-            val dir = routinesDir()
-            if (dir.exists()) {
-                dir.listFiles()?.filter { it.extension == "md" }?.forEach { file ->
-                    try {
-                        val routine = RoutineParser.fromMarkdown(file.readText())
-                        if (routine.id.isNotBlank()) {
-                            cache[routine.id] = routine
-                        }
-                    } catch (_: Exception) {
-                        // Skip malformed files
+        mutex.withLock { if (!loaded) loadUnlocked() }
+    }
+
+    private fun loadUnlocked() {
+        val dir = routinesDir()
+        if (dir.exists()) {
+            dir.listFiles()?.filter { it.extension == "md" }?.forEach { file ->
+                try {
+                    val routine = RoutineParser.fromMarkdown(file.readText())
+                    if (routine.id.isNotBlank()) {
+                        cache[routine.id] = routine
                     }
+                } catch (_: Exception) {
+                    // Skip malformed files
                 }
             }
-            ensureFixedDailyRoutine()
-            loaded = true
         }
+        ensureFixedDailyRoutine()
+        loaded = true
     }
 
     /**

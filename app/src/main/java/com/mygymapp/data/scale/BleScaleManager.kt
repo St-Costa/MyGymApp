@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothManager
@@ -72,6 +73,7 @@ class BleScaleManager @Inject constructor(
     companion object {
         private const val TAG = "BleScaleManager"
         private const val SCAN_TIMEOUT_MS = 30_000L
+        private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val AUTO_DISCONNECT_MS = 1_500L
         // Caps a pathological notify storm: the average only needs recent samples.
         private const val MAX_WEIGHT_SAMPLES = 600
@@ -87,6 +89,9 @@ class BleScaleManager @Inject constructor(
     // App-lifetime @Singleton: this scope is intentionally never cancelled.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val connectionTimeout = Runnable {
+        gatt?.let { failConnection(it, "Scale connection timed out") }
+    }
     private val scanTimeout = Runnable { stopScan() }
     private val autoDisconnect = Runnable { disconnect() }
 
@@ -170,6 +175,11 @@ class BleScaleManager @Inject constructor(
 
     @SuppressLint("MissingPermission")
     fun connectToDevice(address: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { connectToDevice(address) }
+            return
+        }
+        if (!acceptsScaleConnect(_connectionState.value)) return
         stopScan()
         val device: BluetoothDevice = adapter?.getRemoteDevice(address) ?: run {
             _lastError.value = "Invalid device address"
@@ -181,6 +191,8 @@ class BleScaleManager @Inject constructor(
             // down the live link — the old code fell through and leaked it.
             return
         }
+        _lastReading.value = null
+        _lastError.value = null
         synchronized(weightSamples) { weightSamples.clear() }
         // Cancel any pending auto-disconnect from a previous weigh-in (maybeSaveWeighIn's
         // postDelayed) — otherwise a reconnect within that window would have the stale
@@ -188,11 +200,36 @@ class BleScaleManager @Inject constructor(
         // runnable is removed, never the whole handler queue.
         mainHandler.removeCallbacks(autoDisconnect)
         gatt = device.connectGatt(context, false, gattCallback)
+        if (gatt == null) {
+            _lastError.value = "Could not open scale connection"
+            _connectionState.value = ScaleConnectionState.DISCONNECTED
+        } else mainHandler.postDelayed(connectionTimeout, CONNECT_TIMEOUT_MS)
     }
 
     @SuppressLint("MissingPermission")
     fun disconnect() {
-        gatt?.disconnect()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { disconnect() }
+            return
+        }
+        gatt?.let { closeConnection(it) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeConnection(g: BluetoothGatt) {
+        if (gatt !== g) { g.close(); return }
+        mainHandler.removeCallbacks(connectionTimeout)
+        mainHandler.removeCallbacks(autoDisconnect)
+        gatt = null
+        g.disconnect()
+        g.close()
+        _connectionState.value = reduceScaleLink(_connectionState.value, ScaleLinkEvent.GATT_DISCONNECTED)
+    }
+
+    private fun failConnection(g: BluetoothGatt, message: String) {
+        if (gatt !== g) return
+        _lastError.value = message
+        closeConnection(g)
     }
 
     /**
@@ -267,15 +304,17 @@ class BleScaleManager @Inject constructor(
             Log.d(TAG, "onConnectionStateChange status=$status newState=$newState")
             Breadcrumbs.add("scale", "connection status=$status newState=$newState")
             mainHandler.post {
+                if (gatt !== g) { g.close(); return@post }
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    failConnection(g, "GATT connection failed (status $status)")
+                    return@post
+                }
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
-                        g.discoverServices()
+                        if (!g.discoverServices()) failConnection(g, "Could not start service discovery")
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
-                        _connectionState.value =
-                            reduceScaleLink(_connectionState.value, ScaleLinkEvent.GATT_DISCONNECTED)
-                        g.close()
-                        if (gatt === g) gatt = null
+                        closeConnection(g)
                     }
                 }
             }
@@ -283,42 +322,52 @@ class BleScaleManager @Inject constructor(
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             mainHandler.post {
+                if (gatt !== g) return@post
                 Log.d(TAG, "onServicesDiscovered status=$status services=${g.services.map { it.uuid }}")
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    _lastError.value = "GATT service discovery failed (status $status)"
-                    g.disconnect()
+                    failConnection(g, "GATT service discovery failed (status $status)")
                     return@post
                 }
                 val service = g.getService(VtrumpSenheProtocol.SERVICE_UUID)
                 Log.d(TAG, "fff0 service=${service?.uuid} chars=${service?.characteristics?.map { it.uuid }}")
                 val notifyChar = service?.getCharacteristic(VtrumpSenheProtocol.NOTIFY_CHARACTERISTIC_UUID)
                 if (notifyChar == null) {
-                    _lastError.value = "Expected service/characteristic not found on the device"
-                    g.disconnect()
+                    failConnection(g, "Expected service/characteristic not found on the device")
                     return@post
                 }
                 val setNotifOk = g.setCharacteristicNotification(notifyChar, true)
                 Log.d(TAG, "setCharacteristicNotification ok=$setNotifOk")
+                if (!setNotifOk) {
+                    failConnection(g, "Could not enable scale notifications")
+                    return@post
+                }
                 val cccd = notifyChar.getDescriptor(VtrumpSenheProtocol.CLIENT_CHARACTERISTIC_CONFIG_UUID)
                 Log.d(TAG, "cccd=${cccd?.uuid}")
                 if (cccd != null) {
-                    val writeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        g.writeDescriptor(cccd, BluetoothGattDescriptorCompat.ENABLE_NOTIFICATION_VALUE)
+                    val writeOk: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeDescriptor(cccd, BluetoothGattDescriptorCompat.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
                     } else {
                         @Suppress("DEPRECATION")
                         cccd.value = BluetoothGattDescriptorCompat.ENABLE_NOTIFICATION_VALUE
                         @Suppress("DEPRECATION")
                         g.writeDescriptor(cccd)
                     }
-                    Log.d(TAG, "writeDescriptor initiated=$writeOk")
-                }
-                knownScaleRepository.setKnownAddress(g.device.address)
-                _connectionState.value = reduceScaleLink(_connectionState.value, ScaleLinkEvent.SERVICES_READY)
+                    if (!writeOk) failConnection(g, "Could not subscribe to scale measurements")
+                } else failConnection(g, "Scale notification descriptor is missing")
             }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {
-            Log.d(TAG, "onDescriptorWrite ${descriptor.uuid} status=$status")
+            mainHandler.post {
+                if (gatt !== g || descriptor.uuid != VtrumpSenheProtocol.CLIENT_CHARACTERISTIC_CONFIG_UUID) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    failConnection(g, "Scale subscription failed (status $status)")
+                } else {
+                    mainHandler.removeCallbacks(connectionTimeout)
+                    knownScaleRepository.setKnownAddress(g.device.address)
+                    _connectionState.value = reduceScaleLink(_connectionState.value, ScaleLinkEvent.SERVICES_READY)
+                }
+            }
         }
 
         override fun onCharacteristicChanged(
@@ -338,6 +387,7 @@ class BleScaleManager @Inject constructor(
             }
             if (reading == null) return
             mainHandler.post {
+                if (gatt !== g) return@post
                 reading.weightKg?.let {
                     synchronized(weightSamples) {
                         if (weightSamples.size >= MAX_WEIGHT_SAMPLES) weightSamples.removeAt(0)

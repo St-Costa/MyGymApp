@@ -1,5 +1,12 @@
 # Polar H10 subsystem
 
+Phase 208 recovery changes: the HR watchdog also times out a subscription that
+never delivered its first sample, using subscription start as its anchor. Raw ECG
+restart retains the first contiguous segment because MYGMECG1 cannot represent
+gaps; live streaming can resume, but full segmented raw recording requires server
+support. Scale connection/discovery/subscription has a 30-second deadline and only
+publishes CONNECTED after a successful CCCD acknowledgement.
+
 MyGymApp integrates with a Polar H10 chest strap to record real-time heart rate, ECG, HRV, recovery, and training-load metrics. This document describes how the pieces fit together; the step-by-step development guide with formulas and references lives in [polar/implementation-guide.md](polar/implementation-guide.md).
 
 ## Components
@@ -216,7 +223,7 @@ On session completion (or abandon), `ActiveRoutineViewModel`:
    `vo2max`/`sessionCalories`/`sessionTrimp` are saved earlier, in `finalizeSession()`.
 3. Raw file handling depends on whether server sync is configured (see
    [SYNC.md](SYNC.md#fourth-record-type-raw-ecg)):
-   - **Sync configured + enabled**: the raw `ecg/{sessionId}.ecg` file is queued in
+   - **Sync configured (end-of-session upload is forced)**: the raw `ecg/{sessionId}.ecg` file is queued in
      `EcgSyncLedgerRepository` and uploaded (gzip-compressed) to the server, which runs the
      deep analysis described above — more CPU than a phone, potentially ML/LLM-assisted
      interpretation, and comparison against the user's full history rather than one
@@ -227,7 +234,7 @@ On session completion (or abandon), `ActiveRoutineViewModel`:
      bound local storage growth — that session's raw waveform is then unrecoverable, with
      no local-analysis fallback of any kind (the deep metrics no longer exist on the phone
      at all).
-   - **Sync not configured/enabled**: the raw waveform is deleted immediately — with no
+   - **Sync not configured**: the raw waveform is deleted immediately — with no
      local analysis and no server to send it to, nothing on the phone would ever consume
      it.
 

@@ -47,7 +47,7 @@ class EcgLedgerDeadTest {
     @Test
     fun `markFailed still keeps entries retryable (dead is opt-in, not default)`() = runBlocking {
         ledger.enqueue("cafef00d", "ecg/cafef00d.ecg", "raw".toByteArray())
-        ledger.markFailed("cafef00d", "HTTP 500")
+        ledger.markFailed(ledger.getPending().single { it.sessionId == "cafef00d" }, "HTTP 500")
 
         assertEquals(1, ledger.getPending().size)
         assertEquals(SyncStatus.FAILED, ledger.getPending().single().status)

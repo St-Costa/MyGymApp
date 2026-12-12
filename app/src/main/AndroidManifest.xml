@@ -6,7 +6,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <!-- This permission and its flag are interpreted only on Android 12+. Older
+         devices use BLUETOOTH + location above; retain neverForLocation on 31+. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
@@ -30,6 +32,7 @@
          user profile). It does NOT affect the app's own network uploads to the
          self-hosted server (docs/SYNC.md, docs/BACKUP.md) — those are normal
          app I/O over INTERNET, not the OS backup framework.
+         fullBackupContent=false makes exclusion explicit on API 26–30;
          dataExtractionRules is the explicit API-31+ counterpart (same exclude-all);
          usesCleartextTraffic=true is intentional — Android's network-security config
          cannot express IP ranges, so the OS would block even the LAN/Tailscale-IP
@@ -38,6 +41,7 @@
     <application
         android:name=".MyGymApp"
         android:allowBackup="false"
+        android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"

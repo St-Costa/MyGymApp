@@ -160,8 +160,10 @@ fun ActiveRoutineScreen(
 
     // Disabled while the mandatory RPE prompt is up — back must not be a way to bypass it.
     BackHandler(enabled = !uiState.showRpePrompt) {
-        viewModel.abandonSession()
-        onBack()
+        if (!uiState.isRegistering) {
+            viewModel.abandonSession()
+            onBack()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -174,7 +176,7 @@ fun ActiveRoutineScreen(
                     // Same guard as the BackHandler above: while the mandatory RPE prompt
                     // is up, neither the gesture nor the toolbar button may bypass it.
                     IconButton(onClick = {
-                        if (!uiState.showRpePrompt) {
+                        if (!uiState.showRpePrompt && !uiState.isRegistering) {
                             viewModel.abandonSession()
                             onBack()
                         }
@@ -240,7 +242,7 @@ fun ActiveRoutineScreen(
                                 ExerciseRow(
                                     exercise = group.exercise,
                                     onClick = {
-                                        if (group.exercise.isReopenable()) {
+                                        if (!uiState.isRegistering && group.exercise.isReopenable()) {
                                             onNavigateToExercise(
                                                 uiState.sessionId,
                                                 group.exercise.exerciseId,
@@ -254,7 +256,7 @@ fun ActiveRoutineScreen(
                                 SupersetGroupRow(
                                     exercises = group.exercises,
                                     onClick = {
-                                        if (group.exercises.any { it.isReopenable() }) {
+                                        if (!uiState.isRegistering && group.exercises.any { it.isReopenable() }) {
                                             onNavigateToSuperset(
                                                 uiState.sessionId,
                                                 group.exercises.map { it.exerciseId },
@@ -290,12 +292,19 @@ fun ActiveRoutineScreen(
                     ) {
                         Button(
                             onClick = { viewModel.requestRegisterRoutine() },
+                            enabled = !uiState.isRegistering,
                             modifier = Modifier
                                 .fillMaxWidth(0.85f)
                                 .padding(top = 8.dp, bottom = 8.dp),
                         ) {
                             com.mygymapp.ui.components.ActionButtonText("FINISH")
                         }
+                    }
+                }
+
+                uiState.registrationError?.let { error ->
+                    item(key = "registration_error") {
+                        Text(error, color = MaterialTheme.colorScheme.error)
                     }
                 }
 

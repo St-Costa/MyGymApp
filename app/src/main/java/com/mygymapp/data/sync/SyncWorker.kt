@@ -66,64 +66,78 @@ class SyncWorker @AssistedInject constructor(
         val serverUrl = config.serverUrl()
         val token = config.bearerToken()
 
+        // The source file is durable before enqueue; a process death in between
+        // must not orphan a registered session forever. Respect the sync gate above.
+        for (session in workoutRepository.getAllCompletedSessions().filter { it.sessionRpe != null }) {
+            val file = workoutRepository.fileFor(session)
+            if (file.exists()) ledger.ensureQueued(session.id, workoutRepository.relPathFor(session), file)
+        }
         val pending = ledger.getPending()
         if (pending.isEmpty()) return@withContext Result.success()
 
         val preflight = healthProbe.check(serverUrl, token)
         if (!preflight.available) return@withContext Result.retry()
 
-        var anyFailure = false
-        for (entry in pending) {
-            val session = runCatching {
-                val sessionId = entry.sessionId
-                val date = entry.relPath.substringAfterLast('/').take(10)
-                workoutRepository.getSession(sessionId, LocalDate.parse(date))
-            }.getOrNull()
+        SyncUploadFiles(applicationContext.cacheDir).use { uploads ->
+            var anyFailure = false
+            for (entry in pending) {
+                val session = runCatching {
+                    val sessionId = entry.sessionId
+                    val date = entry.relPath.substringAfterLast('/').take(10)
+                    workoutRepository.getSession(sessionId, LocalDate.parse(date))
+                }.getOrNull()
 
-            val file = session?.let { workoutRepository.fileFor(it) }
-            if (session == null || file == null || !file.exists()) {
-                // Gone for good (hand-deleted, reaped, or an unresolvable relPath) — it
-                // can never come back, so dead-letter instead of retrying forever.
-                appLogger.w(TAG, "Sync dead: session ${entry.sessionId} file not found on disk")
-                ledger.markDead(entry.sessionId, "session file not found on disk")
-                continue
-            }
-
-            // Always hash the file fresh right before sending (rather than trusting
-            // entry.contentHash from enqueue time) — guards against content that changed
-            // underneath the ledger between enqueue and this attempt (docs/SYNC.md §1.3
-            // step 2). The server must be told the hash of what's actually in the request.
-            val currentHash = ledger.hashOf(file)
-
-            when (val result = SyncRequestContext.with(preflight) { api.postSession(
-                serverUrl = serverUrl,
-                bearerToken = token,
-                sessionId = entry.sessionId,
-                relPath = entry.relPath,
-                contentHash = currentHash,
-                appVersion = BuildConfig.VERSION_NAME,
-                file = file,
-            ) }) {
-                is SyncResult.Success -> {
-                    ledger.markSent(
-                        entry.sessionId,
-                        bytesSent = result.bytesSent,
-                        durationMs = result.durationMs,
-                        serverStatus = result.status,
-                    )
-                    appLogger.i(TAG, "Synced session ${entry.sessionId}: ${result.status}")
+                val sourceFile = session?.let { workoutRepository.fileFor(it) }
+                if (session == null || sourceFile == null || !sourceFile.exists()) {
+                    // Gone for good (hand-deleted, reaped, or an unresolvable relPath) — it
+                    // can never come back, so dead-letter instead of retrying forever.
+                    appLogger.w(TAG, "Sync dead: session ${entry.sessionId} file not found on disk")
+                    ledger.markDead(entry.sessionId, "session file not found on disk", expected = entry)
+                    continue
                 }
-                is SyncResult.Failure -> {
-                    ledger.markFailed(entry.sessionId, result.reason)
-                    appLogger.w(TAG, "Sync failed for ${entry.sessionId}: ${result.reason}")
+
+                // Always hash the file fresh right before sending (rather than trusting
+                // entry.contentHash from enqueue time) — guards against content that changed
+                // underneath the ledger between enqueue and this attempt (docs/SYNC.md §1.3
+                // step 2). The server must be told the hash of what's actually in the request.
+                val file = try { uploads.snapshot(sourceFile) } catch (e: java.io.IOException) {
+                    ledger.markFailed(entry, "snapshot failed: ${e.message}")
                     anyFailure = true
+                    continue
+                }
+                val currentHash = ledger.hashOf(file)
+
+                when (val result = SyncRequestContext.with(preflight) { api.postSession(
+                    serverUrl = serverUrl,
+                    bearerToken = token,
+                    sessionId = entry.sessionId,
+                    relPath = entry.relPath,
+                    contentHash = currentHash,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    file = file,
+                ) }) {
+                    is SyncResult.Success -> {
+                        if (!ledger.markSent(
+                            entry,
+                            deliveredHash = currentHash,
+                            bytesSent = result.bytesSent,
+                            durationMs = result.durationMs,
+                            serverStatus = result.status,
+                        )) anyFailure = true
+                        appLogger.i(TAG, "Synced session ${entry.sessionId}: ${result.status}")
+                    }
+                    is SyncResult.Failure -> {
+                        ledger.markFailed(entry, result.reason)
+                        appLogger.w(TAG, "Sync failed for ${entry.sessionId}: ${result.reason}")
+                        anyFailure = true
+                    }
                 }
             }
-        }
 
-        // WorkManager's own exponential backoff (configured at enqueue time) handles
-        // spacing out retries — returning retry() here just triggers that backoff.
-        if (anyFailure) Result.retry() else Result.success()
+            // WorkManager's own exponential backoff (configured at enqueue time) handles
+            // spacing out retries — returning retry() here just triggers that backoff.
+            if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+        }
     }
 
     /** Enqueues one-off and periodic [SyncWorker] runs. Call from app start and after each enqueue. */

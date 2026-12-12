@@ -14,6 +14,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -56,6 +59,12 @@ fun CardioExerciseScreen(
     viewModel: CardioExerciseViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val savePending by viewModel.savePending.collectAsState()
+    val saveError by viewModel.saveError.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    BackHandler { viewModel.requestExit() }
+    LaunchedEffect(Unit) { viewModel.exitSavedEvent.collect { onBack() } }
+    LaunchedEffect(saveError) { saveError?.let { snackbar.showSnackbar(it) } }
     // One-shot: collect the completion event, don't observe the boolean flag (a
     // LaunchedEffect(flag) can re-fire navigation on recompositions with flag=true).
     LaunchedEffect(Unit) {
@@ -72,18 +81,19 @@ fun CardioExerciseScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text(uiState.exercise?.name ?: "Cardio") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = viewModel::requestExit) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
             )
         },
     ) { padding ->
-        if (uiState.isLoading) {
+        if (uiState.isLoading || savePending) {
             FullscreenLoading(padding)
         } else {
             Column(

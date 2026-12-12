@@ -10,6 +10,30 @@ import java.nio.file.Files
 class AtomicFilesTest {
 
     @Test
+    fun `concurrent writers leave one complete payload and no temporary files`() {
+        val dir = Files.createTempDirectory("atomic-concurrent").toFile()
+        val target = File(dir, "state.yml")
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val start = java.util.concurrent.CountDownLatch(1)
+        val payloads = (1..4).map { "writer-$it:" + "$it".repeat(4096) }
+        try {
+            val writes = payloads.map { payload ->
+                pool.submit {
+                    start.await()
+                    repeat(16) { AtomicFiles.writeTextAtomically(target, payload) }
+                }
+            }
+            start.countDown()
+            writes.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            assertTrue(target.readText() in payloads)
+            assertEquals(listOf("state.yml"), dir.listFiles()!!.map { it.name })
+        } finally {
+            pool.shutdownNow()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `writeTextAtomically creates file with exact content`() {
         val dir = Files.createTempDirectory("atomic-test").toFile()
         val target = File(dir, "sub/state.yml")

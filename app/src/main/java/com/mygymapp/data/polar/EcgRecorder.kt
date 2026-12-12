@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 /**
  * Writes raw ECG samples to disk during an active session.
@@ -27,8 +28,11 @@ import kotlinx.coroutines.launch
  * 130 Hz × 60 min × 2 B ≈ 940 KB per session uncompressed. File is ephemeral: local
  * analysis no longer runs at all (moved server-side, see docs/SYNC.md "Fourth record
  * type: raw ECG"). On register/abandon it's either deleted immediately (sync not
- * configured/enabled — nothing would ever consume it) or queued for upload and deleted
+ * configured — nothing would ever consume it) or queued for upload and deleted
  * only once EcgSyncWorker confirms the server received it (or after 30 days pending).
+ * MYGMECG1 cannot encode gaps: after a restart the first contiguous raw segment is
+ * retained and subsequent live samples are not appended to that file. Full segmented
+ * recording needs a versioned server protocol; never synthesize continuity across a gap.
  */
 /**
  * Minimal logging seam for [EcgRecorder]: `android.util.Log` throws in JVM unit tests, so
@@ -74,7 +78,7 @@ class EcgRecorder @Inject constructor(
 
     private var sampleChannel: Channel<Int>? = null
     private var currentSessionId: String? = null
-    @Volatile private var sampleCount = 0
+    private var writerJob: Job? = null
 
     // All file I/O runs here, never on the caller's thread: start/writeSample/stop are
     // invoked on the Polar SDK's BLE callback thread, and blocking it (even a ~2s-spaced
@@ -85,7 +89,7 @@ class EcgRecorder @Inject constructor(
     // Single-threaded on purpose, and the file OPEN lives inside the writer task too: a
     // fast stop() → start() must not let the new recording's truncate+header land before
     // the retired writer's final flush (that interleaving corrupts the new file's tail).
-    // FIFO order makes open/write/close of successive recordings strictly sequential with
+    // Each writer joins its predecessor, making open/write/close strictly sequential with
     // zero blocking on the caller side. App-lifetime singleton, so neither the scope nor
     // the thread is ever shut down.
     private val writerDispatcher =
@@ -99,12 +103,23 @@ class EcgRecorder @Inject constructor(
         val channel = Channel<Int>(Channel.UNLIMITED)
         sampleChannel = channel
         currentSessionId = sessionId
-        sampleCount = 0
         logger.d("ECG recording started: $sessionId")
-        ioScope.launch {
+        val previous = writerJob
+        writerJob = ioScope.launch {
+            previous?.join()
+            val file = fileFor(sessionId)
+            // MYGMECG1 has one epoch + a fixed sample rate and cannot encode gaps.
+            // Keep the first contiguous segment: neither truncate real samples nor
+            // concatenate a resumed stream under a fictitious continuous timeline.
+            if (file.length() > 20L) {
+                logger.e("ECG interrupted for $sessionId: preserving the first contiguous segment; raw recording cannot resume without gap support")
+                channel.cancel()
+                synchronized(this@EcgRecorder) {
+                    if (sampleChannel === channel) sampleChannel = null
+                }
+                return@launch
+            }
             val stream = try {
-                val dir = fileManager.getDir("ecg")
-                val file = File(dir, "$sessionId.ecg")
                 DataOutputStream(BufferedOutputStream(FileOutputStream(file))).also { s ->
                     s.writeBytes(MAGIC)
                     s.writeInt(sampleRate)
@@ -112,9 +127,14 @@ class EcgRecorder @Inject constructor(
                     s.flush()
                 }
             } catch (e: Exception) {
+                channel.cancel()
+                synchronized(this@EcgRecorder) {
+                    if (sampleChannel === channel) sampleChannel = null
+                }
                 logger.e("Failed to start ECG recording", e)
                 return@launch
             }
+            var sampleCount = 0
             var sinceFlush = 0
             try {
                 for (v in channel) {
@@ -136,6 +156,11 @@ class EcgRecorder @Inject constructor(
                 logger.d("ECG recording stopped: $sampleCount samples for session $sessionId")
             } catch (e: Exception) {
                 logger.e("Failed to close ECG file", e)
+            } finally {
+                channel.cancel()
+                synchronized(this@EcgRecorder) {
+                    if (sampleChannel === channel) sampleChannel = null
+                }
             }
         }
     }
@@ -153,8 +178,7 @@ class EcgRecorder @Inject constructor(
         sampleChannel = null
         currentSessionId = null
         // Closing lets the writer coroutine drain the queue, then flush + close the file.
-        // A fast stop→start only retires this recording; the new start() opens its own file
-        // (after the retired writer, by FIFO order — see writerDispatcher).
+        // The next writer joins this drain; same-session restarts preserve this file.
         channel?.close()
         if (channel != null) {
             logger.d("ECG recording stopping for session $session (draining)")
@@ -164,11 +188,12 @@ class EcgRecorder @Inject constructor(
     /**
      * Suspends until every recording task submitted so far (open/write/close) has run.
      * Call before reading a just-stopped file (e.g. the end-of-session sync enqueue),
-     * otherwise the read can miss the final not-yet-flushed tail. FIFO order makes this
-     * a one-empty-task round-trip.
+     * otherwise the read can miss the final not-yet-flushed tail. This is
+     * a join of the actual writer, including any suspended channel drain.
      */
     suspend fun awaitIdle() {
-        ioScope.launch { }.join()
+        val pending = synchronized(this) { writerJob }
+        pending?.join()
     }
 
     @Synchronized
@@ -178,11 +203,14 @@ class EcgRecorder @Inject constructor(
         return File(fileManager.getDir("ecg"), "$sessionId.ecg")
     }
 
+    @Synchronized
     fun delete(sessionId: String) {
-        val file = fileFor(sessionId)
-        if (file.exists()) {
-            file.delete()
-            logger.d("Deleted ECG file for session $sessionId")
+        if (currentSessionId == sessionId) stop()
+        val previous = writerJob
+        writerJob = ioScope.launch {
+            previous?.join()
+            val file = fileFor(sessionId)
+            if (file.exists() && file.delete()) logger.d("Deleted ECG file for session $sessionId")
         }
     }
 }

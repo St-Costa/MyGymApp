@@ -15,8 +15,7 @@ class VtrumpSenheProtocolTest {
 
     @Test
     fun `weight frame decodes big-endian weight scaled by decimal accuracy`() {
-        // [7] = 0x11 -> high nibble accuracy=1 (one decimal), low nibble unit=1 (KG, since
-        // DisplayUnit.fromCode only special-cases 0/2/3 and defaults everything else to KG).
+        // [7] = 0x11 -> high nibble accuracy=1 (one decimal), low nibble unit=1 (KG).
         // weightRaw = 0x02 0xEE = 750 -> /10^1 = 75.0 kg. weightType=3 -> stable.
         val payload = byteArrayOf(
             byte(0x5A), byte(0), byte(0), byte(0x10), byte(3),
@@ -179,11 +178,21 @@ class VtrumpSenheProtocolTest {
     }
 
     @Test
-    fun `DisplayUnit fromCode maps known codes and defaults unknown ones to KG`() {
+    fun `DisplayUnit fromCode maps known codes and rejects unknown units`() {
         assertEquals(DisplayUnit.JIN, DisplayUnit.fromCode(0))
         assertEquals(DisplayUnit.LB, DisplayUnit.fromCode(2))
         assertEquals(DisplayUnit.STONE, DisplayUnit.fromCode(3))
         assertEquals(DisplayUnit.KG, DisplayUnit.fromCode(1))
-        assertEquals(DisplayUnit.KG, DisplayUnit.fromCode(99))
+        assertNull(DisplayUnit.fromCode(99))
+    }
+
+    @Test fun `unknown unit frames cannot become valid kilogram weigh-ins`() {
+        for (unit in 4..15) {
+            val payload = byteArrayOf(
+                byte(0x5A), byte(0), byte(0), byte(0x10), byte(3),
+                byte(0), byte(0), byte(0x10 or unit), byte(0x02), byte(0xEE),
+            )
+            assertNull(VtrumpSenheProtocol.parse(payload))
+        }
     }
 }

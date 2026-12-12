@@ -103,16 +103,16 @@ class EcgSyncLedgerRepository @Inject constructor(
 
     private fun writeAllUnlocked(entries: Map<String, EcgSyncLedgerEntry>) {
         val sb = StringBuilder()
-        sb.appendLine("ecg:")
+        sb.appendLine(if (entries.isEmpty()) "ecg: {}" else "ecg:")
         for ((id, entry) in entries) {
-            sb.appendLine("  \"$id\":")
-            sb.appendLine("    relPath: \"${entry.relPath}\"")
+            sb.appendLine("  \"${escapeLedgerString(id)}\":")
+            sb.appendLine("    relPath: \"${escapeLedgerString(entry.relPath)}\"")
             sb.appendLine("    status: ${entry.status.name}")
             sb.appendLine("    attempts: ${entry.attempts}")
-            sb.appendLine("    lastAttemptAt: \"${entry.lastAttemptAt}\"")
-            sb.appendLine("    lastError: \"${entry.lastError.replace("\"", "'")}\"")
-            sb.appendLine("    contentHash: \"${entry.contentHash}\"")
-            sb.appendLine("    enqueuedAt: \"${entry.enqueuedAt}\"")
+            sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
+            sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
+            sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
+            sb.appendLine("    enqueuedAt: \"${escapeLedgerString(entry.enqueuedAt)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -133,18 +133,22 @@ class EcgSyncLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markSent(id: String) = withContext(Dispatchers.IO) {
+    suspend fun markSent(expected: EcgSyncLedgerEntry, deliveredHash: String = expected.contentHash) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val id = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[id] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock
+            val existing = all[id] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.SENT)) return@withLock false
             all[id] = existing.copy(
                 status = SyncStatus.SENT,
                 attempts = existing.attempts + 1,
                 lastAttemptAt = LocalDateTime.now().toString(),
                 lastError = "",
+                contentHash = deliveredHash,
             )
             writeAllUnlocked(all)
+            true
         }
     }
 
@@ -154,10 +158,11 @@ class EcgSyncLedgerRepository @Inject constructor(
      * (out of `getPending`, like the 30-day age cap) with the reason recorded, instead of
      * `markFailed` + `Result.retry()` forever on the 4h period. No-op for unknown ids.
      */
-    suspend fun markDead(id: String, reason: String) = withContext(Dispatchers.IO) {
+    suspend fun markDead(id: String, reason: String, expected: EcgSyncLedgerEntry? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
             val existing = all[id] ?: return@withLock
+            if (expected != null && existing != expected) return@withLock
             if (!existing.status.canTransitionTo(SyncStatus.EXPIRED)) return@withLock
             all[id] = existing.copy(
                 status = SyncStatus.EXPIRED,
@@ -169,11 +174,13 @@ class EcgSyncLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markFailed(id: String, error: String) = withContext(Dispatchers.IO) {
+    suspend fun markFailed(expected: EcgSyncLedgerEntry, error: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val id = expected.sessionId
             val all = readAllUnlocked()
-            val existing = all[id] ?: return@withLock
-            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock
+            val existing = all[id] ?: return@withLock false
+            if (existing != expected) return@withLock false
+            if (!existing.status.canTransitionTo(SyncStatus.FAILED)) return@withLock false
             all[id] = existing.copy(
                 status = SyncStatus.FAILED,
                 attempts = existing.attempts + 1,
@@ -184,6 +191,7 @@ class EcgSyncLedgerRepository @Inject constructor(
                 lastError = error.take(500).replace(Regex("[\\r\\n]+"), " "),
             )
             writeAllUnlocked(all)
+            true
         }
     }
 

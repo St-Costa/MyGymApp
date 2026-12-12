@@ -67,7 +67,8 @@ data class HrWatchdogDecision(
  * Mirrors the HR half of the watchdog runnable: staleness is display-only
  * (promotion back to receiving happens solely on a real sample, never here),
  * while a subscribed-but-silent stream resubscribes. A never-sampled stream
- * (`lastHrSampleAtMs == 0`) triggers neither — same as the handler code.
+ * uses its subscription start as the timeout anchor. Restarting advances that
+ * anchor so the watchdog cannot start a new subscription every second.
  */
 fun hrWatchdogDecision(
     receivingData: Boolean,
@@ -76,11 +77,13 @@ fun hrWatchdogDecision(
     nowMs: Long,
     staleAfterMs: Long,
     restartAfterMs: Long = HR_STREAM_RESTART_AFTER_MS,
+    streamStartedAtMs: Long = 0L,
 ): HrWatchdogDecision {
     val ageOk = lastHrSampleAtMs > 0
+    val restartAnchor = maxOf(lastHrSampleAtMs, streamStartedAtMs)
     return HrWatchdogDecision(
         markStaleDisplay = receivingData && ageOk && nowMs - lastHrSampleAtMs > staleAfterMs,
-        restartStream = hrStreamRunning && ageOk && nowMs - lastHrSampleAtMs > restartAfterMs,
+        restartStream = hrStreamRunning && restartAnchor > 0 && nowMs - restartAnchor > restartAfterMs,
     )
 }
 

@@ -1,6 +1,7 @@
 package com.mygymapp.data.sync
 
 import android.content.Context
+import androidx.core.content.edit
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
@@ -66,12 +67,12 @@ class SyncConfigRepository @Inject constructor(
             context.deleteSharedPreferences(LEGACY_NAME)
             return
         }
-        encrypted.edit()
-            .putString("serverUrl", url ?: "")
-            .putString("bearerToken", token ?: "")
-            .putBoolean("enabled", legacy.getBoolean("enabled", false))
-            .putString("tarballManifestSha", legacy.getString("tarballManifestSha", "") ?: "")
-            .apply()
+        encrypted.edit {
+            putString("serverUrl", url ?: "")
+            putString("bearerToken", token ?: "")
+            putBoolean("enabled", legacy.getBoolean("enabled", false))
+            putString("tarballManifestSha", legacy.getString("tarballManifestSha", "") ?: "")
+        }
         context.deleteSharedPreferences(LEGACY_NAME)
         appLogger.i(TAG, "Migrated sync config to the encrypted store")
     }
@@ -86,11 +87,11 @@ class SyncConfigRepository @Inject constructor(
     fun isEnabled(): Boolean = prefs.getBoolean("enabled", false)
 
     fun save(serverUrl: String, bearerToken: String, enabled: Boolean) {
-        prefs.edit()
-            .putString("serverUrl", SyncUrlValidator.normalize(serverUrl))
-            .putString("bearerToken", bearerToken.trim())
-            .putBoolean("enabled", enabled)
-            .apply()
+        prefs.edit {
+            putString("serverUrl", SyncUrlValidator.normalize(serverUrl))
+            putString("bearerToken", bearerToken.trim())
+            putBoolean("enabled", enabled)
+        }
     }
 
     /**
@@ -102,7 +103,9 @@ class SyncConfigRepository @Inject constructor(
     fun lastTarballManifestSha(): String = prefs.getString("tarballManifestSha", "") ?: ""
 
     fun setLastTarballManifestSha(sha: String) {
-        prefs.edit().putString("tarballManifestSha", sha).apply()
+        prefs.edit {
+            putString("tarballManifestSha", sha)
+        }
     }
 
     /** True once both fields are non-blank — the minimum to attempt a send, regardless of [isEnabled]. */

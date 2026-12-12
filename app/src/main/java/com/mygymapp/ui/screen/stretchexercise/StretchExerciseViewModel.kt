@@ -57,6 +57,7 @@ class StretchExerciseViewModel @Inject constructor(
     val uiState: StateFlow<StretchExerciseUiState> = _uiState
 
     private var currentSession: WorkoutSession? = null
+    private var structureSave: Job? = null
     private var timerJob: Job? = null
 
     init {
@@ -69,11 +70,9 @@ class StretchExerciseViewModel @Inject constructor(
             // the real time spent stretching — holds plus the recovery pauses between them —
             // not just the configured hold seconds.
             if (loadedSession != null) {
-                val started = loadedSession.withExerciseStarted(
-                    exerciseId,
-                    java.time.LocalDateTime.now().toString(),
-                )
-                if (started !== loadedSession) loadedSession = workoutRepository.save(started)
+                loadedSession = workoutRepository.updateSession(sessionId) { fresh ->
+                    fresh.withExerciseStarted(exerciseId, java.time.LocalDateTime.now().toString())
+                }
             }
             val session = loadedSession
             currentSession = session
@@ -145,18 +144,7 @@ class StretchExerciseViewModel @Inject constructor(
         val updated = sets + StretchSetUi(timeSeconds = duration, done = false)
         _uiState.value = _uiState.value.copy(sets = updated)
         savedStateHandle[DRAFT_STRETCH_SETS] = encodeStretchDraft(updated)
-        viewModelScope.launch {
-            val fresh = workoutRepository.getSession(sessionId, java.time.LocalDate.now())
-                ?: currentSession ?: return@launch
-            val entry = fresh.exercises.find { it.exerciseId == exerciseId } ?: return@launch
-            val saved = workoutRepository.save(
-                fresh.withExerciseSetsOnExit(
-                    exerciseId,
-                    entry.sets + ExerciseSet.Stretch(timeSeconds = duration, done = false),
-                )
-            )
-            currentSession = saved
-        }
+        persistSetCount(updated.size, duration)
     }
 
     /**
@@ -171,16 +159,25 @@ class StretchExerciseViewModel @Inject constructor(
         val updated = sets.dropLast(1)
         _uiState.value = _uiState.value.copy(sets = updated)
         savedStateHandle[DRAFT_STRETCH_SETS] = encodeStretchDraft(updated)
-        viewModelScope.launch {
-            val fresh = workoutRepository.getSession(sessionId, java.time.LocalDate.now())
-                ?: currentSession ?: return@launch
-            val entry = fresh.exercises.find { it.exerciseId == exerciseId } ?: return@launch
-            val last = entry.sets.lastOrNull() as? ExerciseSet.Stretch ?: return@launch
-            if (last.done) return@launch
-            val saved = workoutRepository.save(
-                fresh.withExerciseSetsOnExit(exerciseId, entry.sets.dropLast(1))
-            )
-            currentSession = saved
+        persistSetCount(updated.size, updated.firstOrNull()?.timeSeconds ?: 60)
+    }
+
+    private fun persistSetCount(desiredCount: Int, duration: Int) {
+        val previous = structureSave
+        structureSave = clearScope.launch {
+            previous?.join()
+            workoutRepository.updateSession(sessionId) { fresh ->
+                val entry = fresh.exercises.find { it.exerciseId == exerciseId }
+                if (entry == null || !entry.isUntouched()) return@updateSession fresh
+                val sets = entry.sets.toMutableList()
+                while (sets.size < desiredCount) sets += ExerciseSet.Stretch(timeSeconds = duration, done = false)
+                while (sets.size > desiredCount) {
+                    val last = sets.last() as? ExerciseSet.Stretch ?: break
+                    if (last.done) break
+                    sets.removeAt(sets.lastIndex)
+                }
+                fresh.withExerciseSetsOnExit(exerciseId, sets)
+            }
         }
     }
 
@@ -249,6 +246,7 @@ class StretchExerciseViewModel @Inject constructor(
         val anyDone = doneSets.isNotEmpty()
         crumb("complete $exerciseId (done=${doneSets.size}/${sets.size})")
         markCompletionAndSave {
+            structureSave?.join()
             if (session != null) {
                 val exercises = session.exercises.map { ex ->
                     if (ex.exerciseId == exerciseId) {
@@ -260,7 +258,7 @@ class StretchExerciseViewModel @Inject constructor(
                         )
                     } else ex
                 }
-                workoutRepository.save(session.copy(exercises = exercises))
+                workoutRepository.saveExerciseSlots(session.copy(exercises = exercises), setOf(exerciseId))
             }
         }
     }
@@ -273,16 +271,15 @@ class StretchExerciseViewModel @Inject constructor(
         crumb("switch $exerciseId → $newExerciseId")
         viewModelScope.launch {
             val newExercise = exerciseRepository.getById(newExerciseId) ?: return@launch
-            val fresh = workoutRepository.getSession(sessionId, java.time.LocalDate.now())
-                ?: currentSession ?: return@launch
             // A stretch set only becomes `done` via an explicit toggle — same signal the
             // Complete button uses for its "Salta" label.
             val untouched = _uiState.value.sets.none { it.done }
-            val updated = fresh.withExerciseSwitched(
-                exerciseId, newExercise, allowDiscardRecordedSets = untouched,
-            )
-            if (updated === fresh) return@launch
-            workoutRepository.save(updated)
+            val updated = workoutRepository.updateSession(sessionId) { fresh ->
+                fresh.withExerciseSwitched(
+                    exerciseId, newExercise, allowDiscardRecordedSets = untouched,
+                )
+            } ?: return@launch
+            if (updated.exercises.none { it.exerciseId == newExerciseId && it.substitutedFor == exerciseId }) return@launch
             currentSession = updated
             markSwitched()
             _switchedExerciseId.value = newExerciseId
@@ -296,19 +293,17 @@ class StretchExerciseViewModel @Inject constructor(
         super.onCleared()
     }
 
-    override fun saveProgressOnExit() {
+    override suspend fun saveProgressOnExit() {
         crumb("exit without completing $exerciseId")
         val sets = _uiState.value.sets
         val session = currentSession
-        clearScope.launch {
-            if (session != null) {
-                // Completion flags are preserved: a skipped slot the lifter re-entered to look
-                // around and backed out of stays skipped (only an explicit Complete re-closes
-                // it) — same semantics as StrengthExerciseViewModel.
-                val exitSets = sets.map { ExerciseSet.Stretch(timeSeconds = it.timeSeconds, done = it.done) }
-                workoutRepository.save(session.withExerciseSetsOnExit(exerciseId, exitSets))
-            }
-            clearScope.cancel()
+        structureSave?.join()
+        if (session != null) {
+            // Completion flags are preserved: a skipped slot the lifter re-entered to look
+            // around and backed out of stays skipped (only an explicit Complete re-closes
+            // it) — same semantics as StrengthExerciseViewModel.
+            val exitSets = sets.map { ExerciseSet.Stretch(timeSeconds = it.timeSeconds, done = it.done) }
+            workoutRepository.saveExerciseSlots(session.withExerciseSetsOnExit(exerciseId, exitSets), setOf(exerciseId))
         }
     }
 }

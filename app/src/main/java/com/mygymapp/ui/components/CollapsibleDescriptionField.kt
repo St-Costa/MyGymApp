@@ -42,8 +42,8 @@ fun CollapsibleAutoSaveDescription(
     value: String,
     onValueChange: (String) -> Unit,
     onSave: (String) -> Unit,
-    label: String = "Description",
     modifier: Modifier = Modifier,
+    label: String = "Description",
     minLines: Int = 2,
     debounceMs: Long = 500L,
 ) {
@@ -123,8 +123,8 @@ fun CollapsibleAutoSaveDescription(
 fun CollapsibleNotesField(
     value: String,
     onValueChange: (String) -> Unit,
-    label: String = "Notes / Description",
     modifier: Modifier = Modifier,
+    label: String = "Notes / Description",
     minLines: Int = 3,
 ) {
     var expanded by rememberSaveable { mutableStateOf(value.isNotBlank()) }

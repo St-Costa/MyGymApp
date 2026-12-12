@@ -65,7 +65,7 @@ class EcgRecorderTest {
     }
 
     @Test
-    fun `restart replaces the file and drains the new samples`() = runBlocking {
+    fun `restart preserves first segment and its epoch without joining across gaps`() = runBlocking {
         recorder.start("s2", 130, EcgRecorder.epochTimestampNs(2_000L))
         repeat(10) { recorder.writeSample(it) }
         recorder.stop()
@@ -76,11 +76,11 @@ class EcgRecorderTest {
         recorder.awaitIdle()
 
         val file = ecgFile("s2")
-        assertEquals(20 + 2 * 5, file.length())
+        assertEquals(20 + 2 * 10, file.length())
         DataInputStream(file.inputStream()).use { input ->
             input.skipBytes(8 + 4)
-            assertEquals(3_000L * 1_000_000L, input.readLong())
-            assertEquals(100.toShort(), input.readShort())
+            assertEquals(2_000L * 1_000_000L, input.readLong())
+            assertEquals(0.toShort(), input.readShort())
         }
     }
 }

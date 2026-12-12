@@ -27,13 +27,6 @@ import androidx.compose.ui.platform.LocalContext
  */
 const val HAPTIC_TICK_MS = 60L
 
-private val hapticTickAttributes: VibrationAttributes? =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
-    } else {
-        null
-    }
-
 fun Context.performHapticTick(durationMs: Long = HAPTIC_TICK_MS) {
     try {
         val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -46,7 +39,7 @@ fun Context.performHapticTick(durationMs: Long = HAPTIC_TICK_MS) {
         // A predefined HEAVY_CLICK is tuned per-device and reads much more
         // distinctly on real hardware than a generic amplitude one-shot,
         // which several linear motors (e.g. Samsung) render as a faint buzz.
-        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             vibrator.areEffectsSupported(VibrationEffect.EFFECT_HEAVY_CLICK)[0] ==
             Vibrator.VIBRATION_EFFECT_SUPPORT_YES
         ) {
@@ -54,9 +47,8 @@ fun Context.performHapticTick(durationMs: Long = HAPTIC_TICK_MS) {
         } else {
             VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
         }
-        val attrs = hapticTickAttributes
-        if (attrs != null) {
-            vibrator.vibrate(effect, attrs)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK))
         } else {
             vibrator.vibrate(effect)
         }

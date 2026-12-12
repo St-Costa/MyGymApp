@@ -27,6 +27,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -70,6 +73,12 @@ fun SupersetScreen(
     viewModel: SupersetViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val savePending by viewModel.savePending.collectAsState()
+    val saveError by viewModel.saveError.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    BackHandler { viewModel.requestExit() }
+    LaunchedEffect(Unit) { viewModel.exitSavedEvent.collect { onBack() } }
+    LaunchedEffect(saveError) { saveError?.let { snackbar.showSnackbar(it) } }
     val context = LocalContext.current
     // One-shot: collect the completion event, don't observe the boolean flag (a
     // LaunchedEffect(flag) can re-fire navigation on recompositions with flag=true).
@@ -82,6 +91,7 @@ fun SupersetScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -96,14 +106,14 @@ fun SupersetScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = viewModel::requestExit) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
             )
         },
     ) { padding ->
-        if (uiState.isLoading) {
+        if (uiState.isLoading || savePending) {
             FullscreenLoading(padding)
         } else {
             Column(

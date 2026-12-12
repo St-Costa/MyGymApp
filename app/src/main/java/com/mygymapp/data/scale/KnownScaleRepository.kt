@@ -1,6 +1,7 @@
 package com.mygymapp.data.scale
 
 import android.content.Context
+import androidx.core.content.edit
 import com.mygymapp.data.device.KnownDeviceBackupRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -25,17 +26,23 @@ class KnownScaleRepository @Inject constructor(
         // Post-reinstall: prefs are empty but the mirror file may have come back via the
         // tar backup or a server "Ripristina" — heal prefs so scanning auto-connects.
         return deviceBackup.snapshot()?.scaleAddress?.also {
-            prefs.edit().putString("address", it).apply()
+            prefs.edit {
+                putString("address", it)
+            }
         }
     }
 
     fun setKnownAddress(address: String) {
-        prefs.edit().putString("address", address).apply()
+        prefs.edit {
+            putString("address", address)
+        }
         deviceBackup.saveScaleSoon(address)
     }
 
     fun forget() {
-        prefs.edit().remove("address").apply()
+        prefs.edit {
+            remove("address")
+        }
         deviceBackup.saveScaleSoon(null)
     }
 
@@ -46,7 +53,9 @@ class KnownScaleRepository @Inject constructor(
     fun healFromBackup() {
         if (prefs.contains("address")) return
         deviceBackup.snapshot()?.scaleAddress?.let {
-            prefs.edit().putString("address", it).apply()
+            prefs.edit {
+                putString("address", it)
+            }
         }
     }
 }

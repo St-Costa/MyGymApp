@@ -17,10 +17,10 @@ import org.junit.Test
 class ExerciseSaveStateTest {
 
     private class FakeVm : ExerciseSessionViewModel() {
-        var exitSaved = false
+        @Volatile var exitSaved = false
         var writeRan = false
 
-        override fun saveProgressOnExit() {
+        override suspend fun saveProgressOnExit() {
             exitSaved = true
         }
 
@@ -36,9 +36,10 @@ class ExerciseSaveStateTest {
     }
 
     @Test
-    fun `idle teardown takes the exit-save path`() {
+    fun `idle teardown takes the exit-save path`() = runBlocking {
         val vm = FakeVm()
         vm.cleared()
+        withTimeoutOrNull(5_000) { while (!vm.exitSaved) delay(1) }
         assertTrue("Idle onCleared exit-saves", vm.exitSaved)
         assertFalse(vm.writeRan)
     }

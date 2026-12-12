@@ -61,7 +61,7 @@ This file is the entry point for AI tooling. The details of the project live in 
 
 Android gym tracking app. Kotlin + Jetpack Compose, dark-only, single activity. File-based storage (no database): everything is Markdown + YAML in `filesDir/gymdata/`. Optional Polar H10 integration for live HR, ECG, HRV, VO2max.
 
-Build (JDK 21 — the machine default JDK 25 breaks Gradle; Sprint 4 pins the toolchain):
+Build (JDK 21 — compilation uses a pinned toolchain; the Gradle daemon also needs a compatible JVM):
 ```bash
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug
 ```
@@ -87,6 +87,21 @@ Per-Polar deep dive: [docs/polar/implementation-guide.md](docs/polar/implementat
 
 ## Crucial facts you'll need often
 
+- **Phase 210 dependency review:** [lint decisions](docs/LINT-2026-12-12.md) cover
+  every warning and deferred upgrade. Security constraints in `app/build.gradle.kts`
+  raise vulnerable transitives without replacing Polar or the encrypted store;
+  preserve Guava's Android flavor and Protobuf Lite 3.x, update catalog/checksums
+  together and run the SDK compatibility tests. Device smoke remains required.
+- **Phase 208 integrity contracts:** ledger outcomes compare the expected drained row;
+  uploads hash/send immutable snapshots. Session finalization is awaited under the
+  results mutex, and registration failure emits no success. Editors share `SaveOnce`;
+  session mutations use `WorkoutRepository.updateSession`/`saveExerciseSlots`.
+  Restore rebuilds history indices and reloads both catalog repositories. See
+  [CONVENTIONS.md](docs/CONVENTIONS.md) and [the audit status](docs/AUDIT-2026-12-12.md).
+- **ECG restart limitation:** MYGMECG1 cannot encode gaps. Keep the first contiguous
+  raw segment on restart; live streaming can resume but no further raw samples are
+  appended. Full segmented recording requires a coordinated server format change.
+
 - **Storage root**: `context.filesDir/gymdata/`. Subdirs: `exercises/`, `routines/`, `history/YYYY/MM/`, `history/_idx/`, `ecg/`, `cache/images/`, `image_cache/`. Full detail in [STORAGE.md](docs/STORAGE.md#root-layout).
 - **Session filename**: `YYYY-MM-DD_{routineId}_{sessionId}.md`. The routineId is in the filename so routine lookups don't need to parse YAML.
 - **IDs**: `ex-{8hex}` for exercises, `rt-{8hex}` for routines, bare `{8hex}` for sessions.
@@ -94,6 +109,10 @@ Per-Polar deep dive: [docs/polar/implementation-guide.md](docs/polar/implementat
 - **Event bus**: `DataChangedSignal` — edit VMs emit, list VMs reload. See [CONVENTIONS.md](docs/CONVENTIONS.md#datachangedsignal).
 - **Derived-data sidecars**: `history/_stats/{exerciseId}.yaml` (per-exercise "previous"/tonnage-PR/1RM-PR/has-prior-tonnage, split by slot context) and `history/_gitgraph.yaml` (home's 4 pre-week history rows). Caches over the `.md` files; `.md` stays source of truth. Pure `…Calculator` + round-tripping `…Parser` + `WorkoutRepository` lifecycle; schema mismatch ⇒ lazy rebuild, no migration code. Same shape for any future one. See [CONVENTIONS.md](docs/CONVENTIONS.md#derived-data-sidecars) and [STORAGE.md](docs/STORAGE.md#exercise-stats-sidecar-history_statsexerciseidyaml).
 - **`ExerciseSessionViewModel`**: base class for all four exercise VMs (Strength/Stretch/Superset/Cardio) — owns `clearScope`, `markCompletionAndSave`, `markSwitched`, the `onCleared` template. See [CONVENTIONS.md](docs/CONVENTIONS.md#per-exercise-viewmodels-exercisesessionviewmodel).
+- **Exercise Back, Phase 209:** toolbar/system Back calls `requestExit()` and consumes
+  `exitSavedEvent` after the durable write; `savePending` gates input, `saveError`
+  permits retry. Subclasses implement suspending `saveProgressOnExit()`; the base
+  owns launch/join/cancel. `onCleared` is a fallback, not the normal Back trigger.
 - **`onCleared()` save**: dedicated `clearScope`, cancel inside `finally`. Never `runBlocking`. See [CONVENTIONS.md](docs/CONVENTIONS.md#oncleared-save).
 - **`completionSaved` pattern**: exercise screens never call `onComplete()` from a button — the write lands on `clearScope`, flips `_completionSaved`, and fires the one-shot `completionEvent` (Channel + `receiveAsFlow`, consumed exactly once — never `LaunchedEffect(flag)`), so disk writes land before navigation reads them. See [CONVENTIONS.md](docs/CONVENTIONS.md#completionsaved-pattern).
 - **Debugging a crash**: look in `gymdata/logs/crashes/` (stack trace + current screen + action trail) and `gymdata/logs/app.log` first — logcat/DropBox rotate away within days. **To read them: run [`scripts/pull-logs.sh`](scripts/pull-logs.sh)** (read-only on the device, copies to `backups/logs/<ts>/`, needs a debuggable build) — with a release build the user shares them from Options → Debug → LOGS & CRASHES. Kept 90 days. Repeated actions go into `Breadcrumbs` with a `key`. See [CONVENTIONS.md](docs/CONVENTIONS.md#crash-reports--action-trail).
@@ -108,7 +127,7 @@ See [docs/CONVENTIONS.md](docs/CONVENTIONS.md) for the complete set. The ones th
 
 - Don't name a private property `fooBar` and a function `getFooBar()` — Kotlin's generated getter clashes.
 - YouTube in WebView is unworkable on Android. Use `CustomTabsIntent`.
-- `waitForUpOrCancellation()` returns `null` for both gesture-cancel and long-press timeout. Use a flag to distinguish.
+- Picker repeats use `detectTapGestures` + `handlePickerPress`: release/cancellation always cancels the press-owned repeat job. Never interpret cancellation as another timeout.
 - `AutoSaveTextField` requires the `DisposableEffect.onDispose { pendingSave?.let(onSave) }` flush; without it, fast back navigation loses text.
 - `StopwatchService.ACTION_START` must call `handler.removeCallbacks(tickRunnable)` before `postDelayed`.
 - Gradle wrapper jar was copied from `~/.gradle/caches/` — there's no system Gradle.

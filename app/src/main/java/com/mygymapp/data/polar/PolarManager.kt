@@ -923,7 +923,10 @@ class PolarManager @Inject constructor(
         api.shutDown()
     }
 
+    private var hrStreamStartedAtMs = 0L
+
     private fun startHrStreaming(deviceId: String) {
+        hrStreamStartedAtMs = System.currentTimeMillis()
         hrDisposable?.dispose()
         hrRestartHandler.removeCallbacksAndMessages(null)
         hrDisposable = api.startHrStreaming(deviceId)
@@ -1578,6 +1581,7 @@ class PolarManager @Inject constructor(
                 // no HR sample for DATA_STALE_MS. Display only — no stream/connection change.
                 // Promotion back to true happens only on a real HR sample, never here.
                 val hrDecision = hrWatchdogDecision(
+                    streamStartedAtMs = hrStreamStartedAtMs,
                     receivingData = _receivingData.value,
                     lastHrSampleAtMs = lastHrSampleAtMs,
                     hrStreamRunning = hrDisposable != null,

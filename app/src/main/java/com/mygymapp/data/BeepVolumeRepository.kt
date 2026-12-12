@@ -1,6 +1,7 @@
 package com.mygymapp.data
 
 import android.content.Context
+import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -20,7 +21,9 @@ class BeepVolumeRepository @Inject constructor(
     fun volume(): Int = coerceBeepVolume(prefs.getInt(KEY_VOLUME, DEFAULT_BEEP_VOLUME))
 
     fun setVolume(volume: Int) {
-        prefs.edit().putInt(KEY_VOLUME, coerceBeepVolume(volume)).apply()
+        prefs.edit {
+            putInt(KEY_VOLUME, coerceBeepVolume(volume))
+        }
     }
 
     companion object {

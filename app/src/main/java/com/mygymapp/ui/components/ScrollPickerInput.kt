@@ -2,9 +2,8 @@ package com.mygymapp.ui.components
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -31,7 +30,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
@@ -47,9 +45,8 @@ internal fun pickerButtonDescription(increase: Boolean, fieldName: String): Stri
 /**
  * +/− button with optional long-press repeat.
  *
- * Timing logic lives at PointerInputScope level (outside awaitPointerEventScope) so
- * kotlinx.coroutines.withTimeoutOrNull can be called freely — AwaitPointerEventScope is
- * annotated @RestrictsSuspension and only allows its own member suspend functions.
+ * Compose owns gesture cancellation via detectTapGestures/tryAwaitRelease.
+ * handlePickerPress owns the delayed repeat job and cancels it on every exit.
  *
  * Behavior:
  *   - Tap (release < 1s) → haptic tick + onClick
@@ -93,54 +90,21 @@ private fun PickerButton(
                 }
             }
             .pointerInput(Unit) {
-                // PointerInputScope level: @RestrictsSuspension does NOT apply here,
-                // so kotlinx.coroutines.withTimeoutOrNull is callable.
-                while (true) {
-                    awaitPointerEventScope {
-                        awaitFirstDown(requireUnconsumed = false)
-                    }
-
-                    val longPressAction = currentOnLongPressRepeat.value
-                    if (longPressAction != null) {
-                        // Distinguish three outcomes:
-                        //   result != null          → finger lifted within 1s (tap)
-                        //   result == null + cancelled → scroll stole the gesture (do nothing)
-                        //   result == null + timeout  → held ≥ 1s (long press)
-                        var gestureCancelled = false
-                        val result = withTimeoutOrNull(1000L) {
-                            awaitPointerEventScope {
-                                val change = waitForUpOrCancellation()
-                                if (change == null) gestureCancelled = true
-                                change
-                            }
-                        }
-
-                        when {
-                            result != null -> {
-                                currentPerformTick.value()
-                                currentOnClick.value()
-                            }
-                            gestureCancelled -> { /* scroll stole the gesture — do nothing */ }
-                            else -> {
-                                // Long press: tick + fire immediately, then every 500ms while held
-                                while (true) {
-                                    currentPerformTick.value()
-                                    currentOnLongPressRepeat.value?.invoke()
-                                    val released = withTimeoutOrNull(500L) {
-                                        awaitPointerEventScope { waitForUpOrCancellation() }
-                                    } != null
-                                    if (released) break
-                                }
-                            }
-                        }
-                    } else {
-                        val change = awaitPointerEventScope { waitForUpOrCancellation() }
-                        if (change != null) {
+                detectTapGestures(onPress = {
+                    handlePickerPress(
+                        awaitRelease = { tryAwaitRelease() },
+                        onTap = {
                             currentPerformTick.value()
                             currentOnClick.value()
-                        }
-                    }
-                }
+                        },
+                        onRepeat = if (currentOnLongPressRepeat.value == null) null else {
+                            {
+                                currentPerformTick.value()
+                                currentOnLongPressRepeat.value?.invoke()
+                            }
+                        },
+                    )
+                })
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -160,6 +124,7 @@ private fun PickerButton(
 fun ScrollPickerInput(
     value: Number,
     onValueChange: (Number) -> Unit,
+    modifier: Modifier = Modifier,
     scrollStep: Double = 5.0,
     buttonStep: Double = 1.0,
     minValue: Double = 0.0,
@@ -168,7 +133,6 @@ fun ScrollPickerInput(
     enableScroll: Boolean = false,
     longPressRepeatStep: Double = 0.0,
     onConfirm: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
     /** TalkBack field name, e.g. "weight" → buttons announce "Increase weight"/"Decrease weight". */
     fieldName: String = "",
 ) {

@@ -211,6 +211,14 @@ trigger a retry. The single-file `postUpsert`/`postDelete` stay as the fallback.
 
 ### 3.6 Restore — `GET /v1/manifest` + `GET /v1/file`
 
+Phase 208: restore holds `RepoSyncCoordinator` through apply and catalog reload.
+Before history writes it invalidates `_idx/.migrated`, indices, stats and gitgraph;
+afterwards it reindexes and reloads exercise/routine repositories, also after partial
+or cancelled apply. List signals and forced Home refresh publish the new data.
+The manifest fallback accounts for every requested path: failed batches, absent,
+missing or duplicate parts and hash mismatches count as failures. Matching files
+are also marked restored in the repo ledger, clearing stale pending state.
+
 New `RestoreApi.kt`. Used by a **"Ripristina"** action in Options (and could run
 automatically once, on a fresh install where `_sync/repo_state.yml` is absent but the server
 is configured):
@@ -257,6 +265,16 @@ whichever batch endpoint the server offers (`docs/backup/README.md` § "Batch en
 Both degrade cleanly: if the tarball call fails, `restoreFromServer()` falls back to
 `GET /v1/manifest` + chunked `fetchFiles`; if that server lacks `/v1/repo/files` too, the
 per-file `fetchFile` path still exists.
+
+Phase 209: the tar parser requires complete headers/payloads/padding, valid checksums
+and two end blocks, parses PAX lengths as UTF-8 bytes and consumes the gzip trailer
+before success. Decoded payload limits are 16 MiB/file and 32 MiB/tar or multipart
+batch; tar metadata is capped at 64 KiB/member, entries at 20,000 and trailing zero
+padding at 1 MiB. Over-budget tar uses the manifest fallback. The fallback applies
+each batch before fetching the next and splits only resource-limit failures; a
+single oversized file is counted as failed. It no longer retains the complete
+manifest download in memory. Peak heap includes parser/copy overhead; these limits
+are not a whole-process heap guarantee. See `RestoreReadLimits`/`RestoreBatchTest`.
 
 ### 3.7 Options screen additions
 

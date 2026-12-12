@@ -1,11 +1,11 @@
 [versions]
 agp = "8.9.3"
 kotlin = "2.1.0"
-coreKtx = "1.15.0"
+coreKtx = "1.16.0"
 lifecycleRuntimeKtx = "2.8.7"
 activityCompose = "1.9.3"
-composeBom = "2025.01.01"
-navigationCompose = "2.8.5"
+composeBom = "2025.03.01"
+navigationCompose = "2.8.9"
 hilt = "2.53.1"
 hiltNavigationCompose = "1.2.0"
 ksp = "2.1.0-1.0.29"
@@ -15,12 +15,17 @@ coroutines = "1.9.0"
 polarBle = "6.16.1"
 rxjava3 = "3.1.9"
 rxandroid3 = "3.0.2"
-okhttp = "4.12.0"
-workManager = "2.10.0"
+okhttp = "4.12.1"
+workManager = "2.10.4"
 hiltWork = "1.2.0"
 healthConnect = "1.1.0"
 securityCrypto = "1.0.0"
 junit = "4.13.2"
+# Security floors for transitive runtime dependencies. See docs/LINT-2026-12-12.md.
+gson = "2.10.1"
+guava = "33.7.2-android"
+protobufLite = "3.25.8"
+commonsIo = "2.16.1"
 # Baseline Profile (docs/CHANGELOG.md § Baseline Profile). The androidx.baselineprofile
 # Gradle plugin and the benchmark libraries share this version; it must stay compatible
 # with the AGP version above (1.4.x needs AGP ≥ 8.1.1). 1.4.0+ is required for the fix to
@@ -49,7 +54,7 @@ hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref
 hilt-android-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
 hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hiltNavigationCompose" }
 snakeyaml-engine = { group = "org.snakeyaml", name = "snakeyaml-engine", version.ref = "snakeyaml" }
-androidx-browser = { group = "androidx.browser", name = "browser", version = "1.8.0" }
+androidx-browser = { group = "androidx.browser", name = "browser", version = "1.10.0" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 androidx-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
@@ -63,6 +68,10 @@ androidx-hilt-compiler = { group = "androidx.hilt", name = "hilt-compiler", vers
 androidx-health-connect-client = { group = "androidx.health.connect", name = "connect-client", version.ref = "healthConnect" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
+guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
+protobuf-lite = { group = "com.google.protobuf", name = "protobuf-javalite", version.ref = "protobufLite" }
+commons-io = { group = "commons-io", name = "commons-io", version.ref = "commonsIo" }
 
 # Baseline Profile: consumed only by the :baseline-profile module (macrobenchmark +
 # generator test) and by the app module's profileinstaller dependency.

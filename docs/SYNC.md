@@ -131,6 +131,15 @@ after, never block UI on network).
 
 ### 1.2 Local sync ledger
 
+Phase 208: worker outcomes compare the exact drained entry under the ledger mutex,
+including path/op/hash, before applying success or failure. Replaced entries stay
+pending; ECG deletion requires an accepted receipt. Uploads hash and send immutable
+file snapshots. Quoted YAML strings escape backslashes/controls from server errors.
+An allowed session-worker run reconciles registered files (completedAt and RPE
+present) with the ledger, recovering save→enqueue crashes without resetting unchanged
+SENT rows. This follows the normal configured/enabled/force gate. The summary reads
+actual delivery receipts even while periodic sync is OFF.
+
 New small file-based ledger, following the project's "no database" convention rather than
 introducing Room for one small table:
 
@@ -792,6 +801,12 @@ as the session and readiness specs) covers `POST /v1/scale-weighins` and the
 
 ## Fourth record type: raw ECG
 
+Phase 208 limitation: MYGMECG1 records one contiguous segment. After restart the
+phone retains the first segment with its original epoch and does not append later
+raw samples. Sample counts and cardio offsets within that segment remain honest.
+Full recording across gaps requires a versioned server change; the wire format
+is unchanged and the phone never fabricates samples to bridge a dropout.
+
 Implemented (phone side), following the same dedicated-classes pattern as the other three
 — but with one structural difference from all of them that's worth calling out up front.
 
@@ -952,6 +967,12 @@ pulls one `GET /v1/repo/tarball` (gzip + dependency-free `UstarReader`), falling
 `GET /v1/manifest` + chunked `POST /v1/repo/files` (`RestoreApi.fetchFiles`,
 `multipart/mixed`); `BackupVerifier`'s push and read-back are one `postBulk` + one
 `fetchFiles`. See [BACKUP.md §3.5–3.6](BACKUP.md).
+
+Phase 209 restore budgets apply to decompressed bytes: 16 MiB per member and 32 MiB
+per tar/multipart batch. Strict tar integrity/EOF checks prevent partial success.
+Over-budget tar falls back to manifest; batches are applied before fetching more
+and split on resource-limit failures, with individual oversized files counted as
+failed. See [the read limits](BACKUP.md#batch-fast-paths-phase-90) and `RestoreReadLimits`.
 
 ---
 

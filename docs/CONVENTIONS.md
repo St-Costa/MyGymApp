@@ -24,6 +24,11 @@ List ViewModels collect in `init` and reload. Without this, navigating back to a
 
 ## `onCleared()` save
 
+Phase 208: both editors share `SaveOnce.save { … }` between explicit Back and
+teardown. Attempts are serialized; only success closes the gate, failure/cancellation
+remains retryable. A minted id is retained before `DataChangedSignal`. Only the
+caller whose save returns `true` navigates; duplicate Back taps return `false`.
+
 Edit screens auto-save on back. This runs in `onCleared()`, which happens *after* `viewModelScope` has been cancelled. Two things follow:
 
 1. Don't use `viewModelScope` — it's already dead.
@@ -86,9 +91,21 @@ Navigation happens only after disk confirms the write.
 
 **One-shot events for navigation, boolean flags for state.** A `LaunchedEffect(flag)` re-fires its block on every recomposition where the flag is already `true` (animated transitions, slow pops → double `popBackStack`/`navigate`). Navigation triggers therefore go through `Channel`-backed flows (`ExerciseSessionViewModel.completionEvent`, `ActiveRoutineViewModel.sessionRegisteredEvent`, the editors' `deletedEvent`), collected once under `LaunchedEffect(Unit)`. It must be a `Channel` + `receiveAsFlow()`, NOT a `SharedFlow` with `extraBufferCapacity`: extra-buffer slots are only delivered to collectors that are *already* collecting — a value emitted before anyone subscribes is invisible to late subscribers (only the `replay` cache replays, and replay would wrongly re-fire after rotation). The boolean flags stay as the durable state (tests, conditional UI) — the event is the trigger. Same rule for `savedStateHandle` results in `AppNavigation`: read them via `getStateFlow(...).collectAsState()` (reactive) instead of a one-shot `get()` + `LaunchedEffect(key)` (misses sets that land without a recompose).
 
-**The completion save runs on `clearScope`, not `viewModelScope`.** Navigation tears the VM down almost immediately after the tap; if the save were on `viewModelScope` a process death (or fast enough teardown) mid-write would cancel it half-done and lose `completed = true` — and `onCleared()` can't recover it because `exerciseCompleted` is already set. `clearScope` (`SupervisorJob`, cancelled only by `onCleared`) survives VM teardown. `onCleared()` `join()`s `completionJob` before calling `clearScope.cancel()`, so the write always finishes. Applies to all three exercise VMs (`StrengthExerciseViewModel`, `StretchExerciseViewModel`, `SupersetViewModel`). The `switchExercise*()` paths still use `viewModelScope` — a separate, pre-existing race not covered here.
+**The completion save runs on `clearScope`, not `viewModelScope`.** The dedicated
+scope survives VM teardown; `onCleared` joins the completion job before cancelling it.
+It does not survive process death: atomic writes preserve the last committed version,
+and the one-shot navigation event is emitted only after the save returns. This applies
+to strength, stretch, superset and cardio via `ExerciseSessionViewModel`. Switches
+still run on `viewModelScope`; their eligibility/read-modify-write is now atomic in
+`WorkoutRepository.updateSession`.
 
 ## Session-RPE prompt: apply after the reload, not before
+
+Phase 208: `finalizeSession` is suspending and awaited under the same mutex as
+exercise results and registration. It never launches an independent write. FINISH
+is single-flight; failure leaves a retryable error and emits no success event.
+An allowed `SyncWorker` run reconciles registered files with the ledger to recover
+process death between durable save and enqueue.
 
 `ActiveRoutineViewModel.registerRoutine()` reloads the session from disk multiple times
 (once in `finalizeSession()`, again right before the final ECG-metrics save) — each reload
@@ -284,7 +301,14 @@ Every `startScan` / `startHrStreaming` / `startEcgStreamingInternal` begins with
 
 ## ScrollPickerInput long-press detection
 
-`waitForUpOrCancellation()` returns `null` for **both** gesture-cancellation (a scroll stole the touch) and genuine timeout (a long press). Distinguishing them requires a `gestureCancelled` flag set inside the `withTimeoutOrNull` block before the timeout fires. Treating both cases as long-press caused scrolling over the button to trigger the repeat loop.
+Phase 208: use `detectTapGestures`/`tryAwaitRelease` for gesture lifetime and
+`handlePickerPress` for the repeat job (1s initial hold, then every 500ms).
+A scroll cancellation returns false, never another hold timeout. Every exit
+cancels the press-owned repeat job, including disposal. Keep picker callbacks
+in `rememberUpdatedState` and do not add a second clickable tap handler.
+Pure regression tests cover tap, cancellation before hold and cancellation
+while repeating. The previous nested awaitPointerEventScope loop could drop
+input events and continue repeating after a gesture was cancelled.
 
 ## Haptic tick: `USAGE_HARDWARE_FEEDBACK` + predefined effect, not a bare one-shot
 
@@ -702,6 +726,18 @@ two-way UI choice, specifically so a third case can't silently fall into the wro
 
 ## Scale link (BleScaleManager)
 
+Phase 208: check `acceptsScaleConnect` on the source state before opening a GATT.
+CONNECTING→CONNECTING also represents a refused duplicate. Discovery and CCCD
+subscription share a 30-second timeout; CONNECTED requires successful descriptor
+acknowledgement. Failure releases the GATT; callbacks from retired GATTs are ignored.
+On API 33+, the synchronous `writeDescriptor` return value uses
+`BluetoothStatusCodes.SUCCESS`; callback status uses `BluetoothGatt.GATT_SUCCESS`.
+
+Haptic API guards: `Vibrator.areEffectsSupported` requires API 30; the
+`VibrationAttributes.createForUsage` factory and `vibrate(effect, attributes)`
+overload require API 33. Keep newer calls behind explicit SDK checks inside the
+interaction handler, including avoiding unsupported global initializers.
+
 The VitaFit scale link is `ScaleConnectionState` (`DISCONNECTED`/`SCANNING`/`CONNECTING`/`CONNECTED`) driven by UI entries, two timers (30s scan timeout, 1.5s post-weigh-in auto-disconnect) and four BLE callbacks. Every transition goes through the pure `reduceScaleLink(state, event)` (`data/scale/ScaleLinkState.kt`, ISM-21, tested in `ScaleLinkStateTest`): `START_SCAN`/`CONNECT_REQUEST` only leave their origin states (a CONNECT tap while already connected is refused whole-operation instead of leaking the live `gatt`), `SERVICES_FAILED`/`DISCONNECT_REQUEST` change nothing (the async `GATT_DISCONNECTED` flips), and a failed discovery staying CONNECTING is a documented quirk — adding a CONNECTING watchdog is one event + one arm, but the retry/timeout policy needs the real device to validate. Frame merge (`ScaleReading.mergedWith`: weight and composition packets only carry their own fields) and the save guard (`shouldSaveWeighIn`: positive impedance + averaged weight) are pure in the same file.
 
 ## Polar foreground service + reconnection
@@ -753,11 +789,17 @@ Because the percentage is a near-flat voltage proxy with no "hours remaining" in
 
 ## ECG raw file: send-then-delete, no local analysis fallback
 
+Phase 208: MYGMECG1 cannot encode gaps. A restart preserves the first contiguous
+raw segment and records no further raw samples for that session; live ECG can
+still restart. Full segmented recording needs a versioned server format. Never
+truncate earlier samples, append across gaps or insert artificial samples.
+`awaitIdle` joins the actual writer chain; deletion is queued after its drain.
+
 `ActiveRoutineViewModel.registerRoutine()` no longer calls `analyzeSessionEcg` at all — deep ECG analysis (Pan-Tompkins, RMSSD/SDNN/pNN50/Poincaré, arrhythmia markers) moved server-side entirely (see [SYNC.md](SYNC.md#fourth-record-type-raw-ecg), [POLAR.md](POLAR.md#post-session-analysis)). `EcgAnalyzer`/`PolarManager.analyzeSessionEcg()` still exist in the codebase, unused — left in place rather than deleted, since the raw file format they parse is unchanged and they cost nothing while dormant.
 
 Raw `.ecg` file handling is now a simple send-then-delete, with no "keep for offline inspection" fallback (that fallback existed only because local analysis could fail and you'd want to retry/inspect it — with no local analysis at all, there's nothing to retry):
 
-- **Sync configured + enabled**: enqueued in `EcgSyncLedgerRepository` unconditionally (no analysis result to gate on). `EcgSyncWorker` deletes the file only after a confirmed server upload (`SENT`), or after 30 days pending (`expireStale()`).
+- **Sync configured (end-of-session upload is forced)**: enqueued in `EcgSyncLedgerRepository` unconditionally (no analysis result to gate on). `EcgSyncWorker` deletes the file only after a confirmed server upload (`SENT`), or after 30 days pending (`expireStale()`).
 - **Sync not configured**: the file is deleted immediately — with no local analysis and no server to send it to, nothing would ever consume it.
 
 `EcgAnalyzer.analyze()`'s structured logs (`file too small`, `only N peaks`, etc.) are dead code paths now — harmless, but don't expect to see them in `app.log` anymore since nothing calls `analyze()`.
@@ -826,6 +868,18 @@ The loader's own coordination is pure too (ISM-23): `refreshCommand()` (START / 
 
 ## Derived-data sidecars
 
+Phase 208: a missing/stale stats cache is rebuilt from source history before it is
+treated as complete; `merge(null, currentSession)` alone loses prior PRs. Missing
+exercise indices fall back to source scans. Restore invalidates the migration
+sentinel/indices/sidecars before history writes, rebuilds indices and reloads both
+catalog repositories before list signals and forced Home refresh.
+
+Session read-modify-write uses `WorkoutRepository.updateSession` under one mutex.
+Exercise saves merge only owned slots via `saveExerciseSlots`, preserving other
+slots and the session envelope. Strength/stretch set-count writes run in tap order
+on `clearScope` and are joined before completion/exit. Switch eligibility and
+visit-start stamps are applied inside the repository transaction.
+
 Two pre-computed caches now live under `history/` — the exercise-stats sidecars (`_stats/{id}.yaml`) and the home gitgraph cache (`_gitgraph.yaml`). Both follow the same shape, and a third should too:
 
 1. A `data class` model with a `SCHEMA_VERSION` companion constant and a doc comment stating exactly what each stored field means under the current version.
@@ -838,6 +892,19 @@ Traversing `history/` for these: use `WorkoutRepository.historyMonthDirs()` / `h
 - **Maintenance verdict is a pure `MaintenanceAction`** (ISM-29): `decideMaintenanceAction(fileDate, session, cutoffDate)` returns Keep / DeleteMalformedName / Delete(kind, exerciseIds, affectsStats), and `runMaintenance`'s loop is a `when` over it. The sidecar rule falls out of `SessionLifecycle` — only a completed pruned session rebuilds (ghosts carry `affectsStats = false` by construction). Pinned in `MaintenanceActionTest`.
 
 ## Atomic file writes + ledger quarantine + restore allowlist
+
+Phase 208 additions:
+
+- Rename uses `AtomicFiles.writeRenamedText`: commit the new copy before deleting
+  the old path. A failed replacement retains the original.
+- Ledger `markSent`/`markFailed` require the expected drained row, compared under
+  the mutex. A late upsert receipt cannot acknowledge a new delete or new content.
+  Missing-source worker outcomes also check their expected row; explicit cleanup
+  may dead-letter by id. Raw ECG deletion requires an accepted receipt.
+- Uploads hash and send the same immutable snapshot. `BackupVerifier` uses a
+  conditional receipt; `markRestored` is reserved for actual restores.
+- Quoted YAML strings/keys use `escapeLedgerString`, including backslashes and
+  controls in HTTP errors. Empty ledgers are written as empty maps.
 
 - **Never `File.writeText` a durable record directly** — use `AtomicFiles.writeTextAtomically` / `writeBytesAtomically` (`data/util/AtomicFiles.kt`: tmp file in the same dir + `fd.sync()` + rename). A kill mid-`writeText` used to leave truncated YAML that every reader's `catch { skip }` then silently dropped. The same helper covers sidecars, `.idx` files, ledgers, checkpoints and restore writes.
 - **Ledgers quarantine, never amnese**: a truncated/wrong-shape ledger YAML is renamed to `<name>.corrupt-<epochMs>.bak` via `quarantineCorruptFile` (same package) instead of returning an empty map and forgetting every pending entry. Applies to all five ledgers (`Sync`, `Readiness`, `ScaleWeighIn`, `Ecg`, `Repo`).
@@ -916,9 +983,42 @@ pipeline — they authenticate against that very server).
 
 ## Per-exercise ViewModels: `ExerciseSessionViewModel`
 
+Phase 209: toolbar and system Back call `requestExit()`, collect `exitSavedEvent`
+and navigate only after persistence. `savePending` gates input/switches; `saveError`
+is shown via snackbar. Completion and exit share a synchronized claim made before
+the lazy job starts. `Exiting(job)` is joined on teardown just like `Completing(job)`;
+an I/O failure returns to `Idle` for retry without emitting a navigation event.
+Subclasses implement **suspending** `saveProgressOnExit()` and must not launch another
+job or cancel `clearScope` themselves. The base owns launch/join/cancel; idle teardown
+still performs a fallback save. This survives VM teardown, not process death.
+`saveExerciseSlots` merges only slots whose exercise id **and `startedAt` visit stamp**
+still match: an obsolete visit cannot overwrite a reopened slot. Preserve the VM's
+original stamp when building its snapshot. JVM tests cover delayed writes, repeated
+Back, teardown joins and retry; actual Android lifecycle still needs device smoke.
+
 `StrengthExerciseViewModel`, `StretchExerciseViewModel`, `SupersetViewModel` and `CardioExerciseViewModel` extend `ui/screen/exercise/ExerciseSessionViewModel`, which owns the shared completion plumbing that was previously copy-pasted (and drifting) across all four: the `clearScope` `SupervisorJob`, `markCompletionAndSave { … }` (runs the completion write on `clearScope`, flips `completionSaved` after), `markSwitched()` (mark done without a write, for "Switch exercise"), and the `onCleared()` template (join the completion job then cancel the scope if finished; otherwise call the subclass's `saveProgressOnExit()`). Subclasses that also run a timer override `onCleared()` to cancel it, then call `super.onCleared()`. (Cardio was the last holdout — its completion used to run on `viewModelScope`, which teardown cancels; its exit path still differs: it persists a resumable open block rather than saving-as-incomplete.)
 
-The teardown decision is the exhaustive `ExerciseSaveState` (ISM-03, same file): `Idle` → exit-save; `Completing(job)` → join then cancel; `Switched(pendingCompletion)` → join then cancel, carrying a completion write that was still running when the switch landed instead of dropping it via a nulled field. Pinned in `ExerciseSaveStateTest`.
+The teardown decision is the exhaustive `ExerciseSaveState` (ISM-03, same file): `Idle` → fallback exit-save; `Completing(job)`/`Exiting(job)` → join then cancel; `Switched(pendingCompletion)` → join then cancel, carrying a write that was still running when the switch landed. Pinned in `ExerciseSaveStateTest` and `ExitSaveProtocolTest`.
+
+## Concurrent Home refresh and bounded restore (Phase 209)
+
+- `HomeRefreshRunner` reserves a lazy job under its lock, then cancels/starts outside
+  it. Plain concurrent refreshes coalesce even before dispatch. All UI publications
+  (including `everCompleted`) pass through the generation guard; cancellation alone
+  cannot prevent a stale publisher from overwriting a newer state.
+- `UstarReader` rejects partial headers, payloads, padding and end markers; it checks
+  header checksums, numeric overflow and PAX byte lengths. It drains bounded trailing
+  padding so `GZIPInputStream` validates the CRC/trailer before returning success.
+- `RestoreReadLimits` caps decompressed payload at 16 MiB per file, 32 MiB per
+  tar/multipart batch, 64 KiB per tar metadata member and 20,000 tar entries. Tar
+  trailing zero padding has a separate 1 MiB cap. Validate before allocation/narrowing.
+  These are retention limits, not a guarantee of total process heap usage.
+- Over-budget tar falls back to manifest. `restoreInBatches` applies/releases each
+  batch before fetching the next; resource-limit failures split the requested paths
+  recursively. Network failures do not trigger a retry storm. A single over-limit
+  file remains an explicit failure; arbitrary-size file streaming is not supported.
+- Scale units outside the known 0–3 codes are rejected; never default unknown units
+  to kilograms. Actual device frames and valid accuracy values still need hardware.
 
 ## Baseline Profile
 
@@ -989,6 +1089,19 @@ Gotchas that cost time here:
 Android Studio reads `sdk.dir` from `local.properties`. Command-line builds need `ANDROID_HOME=~/Android/Sdk` — see [README.md](../README.md#building).
 
 ## Dependency verification
+
+Phase 210: [LINT-2026-12-12.md](LINT-2026-12-12.md) records the disposition of
+every lint warning, selected upgrades and deferred migrations. Do not equate
+`GradleDependency` with a vulnerability or adopt every proposed version at once.
+Check release notes, Kotlin/AGP/SDK requirements, resolved transitives and advisories;
+preserve the Android flavor of Guava and the 3.x lite Protobuf runtime used by Polar.
+Security floors live in the version catalog and `dependencies.constraints` with
+`because`, without global force. Test the SDK's precompiled messages for linkage
+and wire compatibility when changing Protobuf; a successful app compile alone
+does not check that. Keystore migrations and instrumentation tool upgrades need
+their corresponding device smoke tests, with the normal backup requirements.
+Keep deferred-update warnings visible; suppress only verified false positives at
+the smallest scope with an explanation (e.g. stopService(Intent), not callbacks).
 
 `gradle/verification-metadata.xml` pins sha256 checksums for every resolved artifact
 (including the JitPack-built Polar SDK — the highest supply-chain risk here, since

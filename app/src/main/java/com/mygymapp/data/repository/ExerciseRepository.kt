@@ -30,7 +30,7 @@ class ExerciseRepository @Inject constructor(
 ) {
     private val cache = ConcurrentHashMap<String, Exercise>()
     private val mutex = Mutex()
-    private var loaded = false
+    @Volatile private var loaded = false
 
     @Volatile private var bodypartsCache: List<String>? = null
 
@@ -47,6 +47,7 @@ class ExerciseRepository @Inject constructor(
     }
 
     suspend fun save(exercise: Exercise): Exercise = withContext(Dispatchers.IO) {
+        ensureLoaded()
         var nameChanged = false
         // Populated inside the lock, acted on after it (server-sync bookkeeping, no need to
         // hold the mutex for network-adjacent work — same discipline as [nameChanged]).
@@ -54,6 +55,7 @@ class ExerciseRepository @Inject constructor(
         var newBytes: ByteArray? = null
         var obsoleteRelPath: String? = null
         var obsoleteHash = ""
+        var obsoleteFile: File? = null
         val saved = mutex.withLock {
             val now = LocalDateTime.now().toString()
             val updated = if (exercise.id.isBlank()) {
@@ -76,14 +78,14 @@ class ExerciseRepository @Inject constructor(
                 if (oldFileName != fileName) {
                     val oldFile = File(exercisesDir(), "$oldFileName.md")
                     if (oldFile.exists()) obsoleteHash = repoLedgerRepository.hashOf(oldFile)
-                    oldFile.delete()
+                    obsoleteFile = oldFile
                     obsoleteRelPath = "exercises/$oldFileName.md"
                 }
                 nameChanged = oldExercise.name != updated.name
             }
 
             val markdown = ExerciseParser.toMarkdown(updated)
-            AtomicFiles.writeTextAtomically(file, markdown)
+            AtomicFiles.writeRenamedText(file, markdown, obsoleteFile)
             cache[updated.id] = updated
             bodypartsCache = null
             newRelPath = "exercises/$fileName.md"
@@ -109,6 +111,7 @@ class ExerciseRepository @Inject constructor(
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        ensureLoaded()
         var deletedRelPath: String? = null
         var deletedHash = ""
         mutex.withLock {
@@ -175,29 +178,39 @@ class ExerciseRepository @Inject constructor(
                 candidate.type == current.type
         }
 
+    suspend fun reload() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            cache.clear()
+            bodypartsCache = null
+            loaded = false
+            loadUnlocked()
+        }
+    }
+
     private suspend fun ensureLoaded() {
         if (loaded) return
-        mutex.withLock {
-            if (loaded) return
-            val dir = exercisesDir()
-            if (dir.exists()) {
-                // `_`-prefixed files are not exercises: `exercises/_settings.md` is the
-                // file-backed user profile (see UserProfileRepository — the server's
-                // repo endpoint only accepts paths under exercises//routines/, and both
-                // sides exclude `_` basenames from the exercise views by convention).
-                dir.listFiles()?.filter { it.extension == "md" && !it.name.startsWith("_") }?.forEach { file ->
-                    try {
-                        val exercise = ExerciseParser.fromMarkdown(file.readText())
-                        if (exercise.id.isNotBlank()) {
-                            cache[exercise.id] = exercise
-                        }
-                    } catch (_: Exception) {
-                        // Skip malformed files
+        mutex.withLock { if (!loaded) loadUnlocked() }
+    }
+
+    private fun loadUnlocked() {
+        val dir = exercisesDir()
+        if (dir.exists()) {
+            // `_`-prefixed files are not exercises: `exercises/_settings.md` is the
+            // file-backed user profile (see UserProfileRepository — the server's
+            // repo endpoint only accepts paths under exercises//routines/, and both
+            // sides exclude `_` basenames from the exercise views by convention).
+            dir.listFiles()?.filter { it.extension == "md" && !it.name.startsWith("_") }?.forEach { file ->
+                try {
+                    val exercise = ExerciseParser.fromMarkdown(file.readText())
+                    if (exercise.id.isNotBlank()) {
+                        cache[exercise.id] = exercise
                     }
+                } catch (_: Exception) {
+                    // Skip malformed files
                 }
             }
-            loaded = true
         }
+        loaded = true
     }
 }
 

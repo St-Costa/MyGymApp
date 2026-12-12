@@ -10,14 +10,12 @@ import com.mygymapp.ui.components.DayStatus
 import com.mygymapp.ui.components.ScheduleCell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,14 +44,14 @@ class HomeStateLoader @Inject constructor(
     private val _state = MutableStateFlow(MainUiState())
     val state: StateFlow<MainUiState> = _state
 
-    private var job: Job? = null
+    private val refreshRunner = HomeRefreshRunner(scope) { run -> loadHomeState(run) }
 
     /**
      * True once a phase-2 (fully-populated) state has been emitted at least once. Until then,
      * every load emits its phase-1 scaffold so the screen has something to paint; after that,
      * a load holds the last complete state on screen and swaps in one go (no schedule-row
      * blank flicker), even a `force` load that cancelled a first load mid-flight.
-     */    @Volatile
+     */
     private var everCompleted = false
 
     /**
@@ -61,12 +59,7 @@ class HomeStateLoader @Inject constructor(
      * it; [force] cancels the in-flight one and starts fresh (data actually changed).
      */
     fun refresh(force: Boolean = false) {
-        when (refreshCommand(hasRunning = job != null, runningActive = job?.isActive == true, force = force)) {
-            RefreshCommand.JOIN_RUNNING -> return
-            RefreshCommand.CANCEL_AND_RESTART -> job?.cancel()
-            RefreshCommand.START -> Unit
-        }
-        job = scope.launch { loadHomeState() }
+        refreshRunner.refresh(force)
     }
 
     private fun DayCellStatus.toUiStatus(): DayStatus = when (this) {
@@ -75,7 +68,7 @@ class HomeStateLoader @Inject constructor(
         DayCellStatus.REGRESSED -> DayStatus.REGRESSED
     }
 
-    private suspend fun loadHomeState() = coroutineScope {
+    private suspend fun loadHomeState(run: HomeRefreshRunner.Run) = coroutineScope {
         val today = LocalDate.now()
         val todayDow = today.dayOfWeek.value // 1=Mon, 7=Sun
         val currentWeekMonday = today.minusDays((todayDow - 1).toLong())
@@ -153,8 +146,8 @@ class HomeStateLoader @Inject constructor(
         // a force after the first successful load), hold it on screen and swap in one go at
         // phase 2 below — emitting the scaffold here would blank the schedule row's outcomes
         // for the ~100ms until phase 2, a visible flicker.
-        if (shouldEmitScaffold(everCompleted)) {
-            _state.value = phase1
+        run.publish {
+            if (shouldEmitScaffold(everCompleted)) _state.value = phase1
         }
 
         // ── Phase 2: current-week session outcomes (schedule cells' status/%/minutes + the
@@ -206,17 +199,19 @@ class HomeStateLoader @Inject constructor(
             )
         }
 
-        _state.value = phase1.copy(
-            scheduleCells = scheduleCells,
-            todayStatus = todayStatus,
-            todayTonnageChange = todayTonnageChange,
-            todayStretchMinutes = todayStretchMinutes,
-            todayCardioMinutes = todayCardioMinutes,
-            todayRoutineName = todaySession?.routineName,
-            todaySessionId = todaySession?.id,
-            todaySessionDate = todaySession?.date,
-        )
-        everCompleted = true
+        run.publish {
+            _state.value = phase1.copy(
+                scheduleCells = scheduleCells,
+                todayStatus = todayStatus,
+                todayTonnageChange = todayTonnageChange,
+                todayStretchMinutes = todayStretchMinutes,
+                todayCardioMinutes = todayCardioMinutes,
+                todayRoutineName = todaySession?.routineName,
+                todaySessionId = todaySession?.id,
+                todaySessionDate = todaySession?.date,
+            )
+            everCompleted = true
+        }
     }
 }
 

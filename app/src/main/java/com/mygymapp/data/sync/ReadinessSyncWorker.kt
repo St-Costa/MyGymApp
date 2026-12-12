@@ -67,46 +67,53 @@ class ReadinessSyncWorker @AssistedInject constructor(
         val preflight = healthProbe.check(serverUrl, token)
         if (!preflight.available) return@withContext Result.retry()
 
-        var anyFailure = false
-        for (entry in pending) {
-            val event = readinessRepository.getById(entry.sessionId)
-            val file = event?.let { readinessRepository.fileFor(it) }
-            if (event == null || file == null || !file.exists()) {
-                appLogger.w(TAG, "Sync dead: readiness event ${entry.sessionId} file not found on disk")
-                ledger.markDead(entry.sessionId, "readiness file not found on disk")
-                continue
-            }
-
-            // Always hash the file fresh right before sending, not entry.contentHash from
-            // enqueue time — same reasoning as SyncWorker.doWork().
-            val currentHash = ledger.hashOf(file)
-
-            when (val result = SyncRequestContext.with(preflight) { api.postReadiness(
-                serverUrl = serverUrl,
-                bearerToken = token,
-                eventId = entry.sessionId,
-                relPath = entry.relPath,
-                contentHash = currentHash,
-                appVersion = BuildConfig.VERSION_NAME,
-                file = file,
-                stepsAvgPerDay = event.stepsAvgPerDay,
-                stepsDaysSpanned = event.stepsDaysSpanned,
-                stepsPreviousDay = event.stepsPreviousDay,
-                sleepQuality = event.sleepQuality,
-            ) }) {
-                is SyncResult.Success -> {
-                    ledger.markSent(entry.sessionId)
-                    appLogger.i(TAG, "Synced readiness ${entry.sessionId}: ${result.status}")
+        SyncUploadFiles(applicationContext.cacheDir).use { uploads ->
+            var anyFailure = false
+            for (entry in pending) {
+                val event = readinessRepository.getById(entry.sessionId)
+                val sourceFile = event?.let { readinessRepository.fileFor(it) }
+                if (event == null || sourceFile == null || !sourceFile.exists()) {
+                    appLogger.w(TAG, "Sync dead: readiness event ${entry.sessionId} file not found on disk")
+                    ledger.markDead(entry.sessionId, "readiness file not found on disk", expected = entry)
+                    continue
                 }
-                is SyncResult.Failure -> {
-                    ledger.markFailed(entry.sessionId, result.reason)
-                    appLogger.w(TAG, "Readiness sync failed for ${entry.sessionId}: ${result.reason}")
+
+                // Always hash the file fresh right before sending, not entry.contentHash from
+                // enqueue time — same reasoning as SyncWorker.doWork().
+                val file = try { uploads.snapshot(sourceFile) } catch (e: java.io.IOException) {
+                    ledger.markFailed(entry, "snapshot failed: ${e.message}")
                     anyFailure = true
+                    continue
+                }
+                val currentHash = ledger.hashOf(file)
+
+                when (val result = SyncRequestContext.with(preflight) { api.postReadiness(
+                    serverUrl = serverUrl,
+                    bearerToken = token,
+                    eventId = entry.sessionId,
+                    relPath = entry.relPath,
+                    contentHash = currentHash,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    file = file,
+                    stepsAvgPerDay = event.stepsAvgPerDay,
+                    stepsDaysSpanned = event.stepsDaysSpanned,
+                    stepsPreviousDay = event.stepsPreviousDay,
+                    sleepQuality = event.sleepQuality,
+                ) }) {
+                    is SyncResult.Success -> {
+                        if (!ledger.markSent(entry, currentHash)) anyFailure = true
+                        appLogger.i(TAG, "Synced readiness ${entry.sessionId}: ${result.status}")
+                    }
+                    is SyncResult.Failure -> {
+                        ledger.markFailed(entry, result.reason)
+                        appLogger.w(TAG, "Readiness sync failed for ${entry.sessionId}: ${result.reason}")
+                        anyFailure = true
+                    }
                 }
             }
-        }
 
-        if (anyFailure) Result.retry() else Result.success()
+            if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+        }
     }
 
     object Scheduler {

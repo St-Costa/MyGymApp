@@ -361,7 +361,7 @@ class WorkoutRepository @Inject constructor(
     private fun getExerciseSessionFiles(exerciseId: String): List<File> {
         val historyRoot = File(fileManager.root, "history")
         val idxFile = File(indexDir(), "$exerciseId.idx")
-        if (!idxFile.exists()) return emptyList()
+        if (!idxFile.exists()) return historySessionFiles()
         return idxFile.readLines()
             .filter { it.isNotBlank() }
             .mapNotNull { relPath ->
@@ -411,6 +411,16 @@ class WorkoutRepository @Inject constructor(
      * Old format has exactly 2 underscore-separated segments (date + slug-id).
      * New format has exactly 3 (date + routineId + sessionId).
      */
+    /** Invalidate before external history writes; a kill leaves a rebuildable store. */
+    suspend fun invalidateRestoredHistory() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(indexDir(), ".migrated").delete()
+            indexDir().listFiles()?.filter { it.extension == "idx" }?.forEach { it.delete() }
+            statsDir().listFiles()?.filter { it.extension == "yaml" }?.forEach { it.delete() }
+            deleteGitgraphCache()
+        }
+    }
+
     suspend fun migrateOldSessionFiles() = withContext(Dispatchers.IO) {
         val idxDir = indexDir().also { it.mkdirs() }
         val sentinel = File(idxDir, ".migrated")
@@ -475,70 +485,102 @@ class WorkoutRepository @Inject constructor(
     }
 
     suspend fun save(session: WorkoutSession): WorkoutSession = withContext(Dispatchers.IO) {
+        mutex.withLock { saveUnlocked(session) }
+    }
+
+    /** Atomic read-modify-write; the transform never sees a stale VM snapshot. */
+    suspend fun updateSession(
+        sessionId: String,
+        transform: (WorkoutSession) -> WorkoutSession,
+    ): WorkoutSession? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val updated = if (session.id.isBlank()) {
-                // Collision-checked mint: a rare 32-bit collision must never take the
-                // "update" branch of the wrong record.
-                val freshId = GymIds.newSessionId { candidate ->
-                    findSessionFileById(candidate) != null
-                }
-                session.copy(id = freshId)
-            } else {
-                session
-            }
-
-            // Fail fast with a readable message: the old code fell through to
-            // `LocalDate.parse("")` with a bare DateTimeParseException.
-            require(updated.date.isNotBlank()) { "Refusing to save session ${updated.id}: blank date" }
-            val date = LocalDate.parse(updated.date)
-            val dir = fileManager.getHistoryDir(date.year, date.monthValue)
-            val fileName = sessionFileName(updated)
-            val target = File(dir, fileName)
-            val newRel = "${date.year}/${date.monthValue.toString().padStart(2, '0')}/$fileName"
-
-            // Snapshot the pre-existing file BEFORE writing: a re-save with a changed
-            // `date` moves the file, and the lookup below must not find the file we are
-            // about to write (same `_$id.md` suffix) instead of the stale one.
-            val staleFile = findSessionFileById(updated.id)?.takeIf { it.absolutePath != target.absolutePath }
-
-            AtomicFiles.writeTextAtomically(target, WorkoutParser.toMarkdown(updated))
-
-            // Delete the stale file at the old path, otherwise the orphan stays on disk
-            // AND in range scans, double counting tonnage/history (the old save() only
-            // ever added to the index).
-            staleFile?.let { stale ->
-                val staleRel = runCatching {
-                    val monthDir = requireNotNull(stale.parentFile)
-                    val yearDir = requireNotNull(monthDir.parentFile)
-                    "${yearDir.name}/${monthDir.name}/${stale.name}"
-                }.getOrNull()
-                stale.delete()
-                if (staleRel != null && staleRel != newRel) {
-                    updated.exercises.forEach { ex ->
-                        removeFromExerciseIndex(ex.exerciseId, staleRel)
-                    }
-                }
-            }
-
-            // Keep exercise index up to date — one read+write per distinct exerciseId
-            val rel = newRel
-            val batch = ExerciseIndexBatch()
-            updated.exercises.forEach { ex -> batch.add(ex.exerciseId, rel) }
-            flushExerciseIndexBatch(batch)
-
-            // Refresh the per-exercise stats sidecars. Only a completed session carries data
-            // worth folding in; an in-progress save (autosave, back-out) leaves them untouched.
-            // Incremental merge — no history scan — so this stays cheap on the save path.
-            if (updated.completedAt.isNotBlank()) {
-                updated.exercises.map { it.exerciseId }.distinct().forEach { exId ->
-                    val merged = ExerciseStatsCalculator.merge(exId, readStatsSidecar(exId), updated)
-                    writeStatsSidecar(merged)
-                }
-                invalidateGitgraphCacheIfInWindow(date)
-            }
-
-            updated
+            val file = findSessionFileById(sessionId) ?: return@withLock null
+            val fresh = WorkoutParser.fromMarkdown(file.readText())
+            val updated = transform(fresh)
+            if (updated == fresh) fresh else saveUnlocked(updated)
         }
+    }
+
+    /** Merge only owned slots; another screen's changes and the envelope stay intact. */
+    suspend fun saveExerciseSlots(session: WorkoutSession, exerciseIds: Set<String>): WorkoutSession? =
+        updateSession(session.id) { fresh ->
+            fresh.copy(exercises = fresh.exercises.map { ex ->
+                if (ex.exerciseId in exerciseIds) {
+                    // A previous VM's asynchronous exit must not roll back a later visit.
+                    session.exercises.find {
+                        it.exerciseId == ex.exerciseId && it.startedAt == ex.startedAt
+                    } ?: ex
+                } else ex
+            })
+        }
+
+    private fun saveUnlocked(session: WorkoutSession): WorkoutSession {
+        val updated = if (session.id.isBlank()) {
+            // Collision-checked mint: a rare 32-bit collision must never take the
+            // "update" branch of the wrong record.
+            val freshId = GymIds.newSessionId { candidate ->
+                findSessionFileById(candidate) != null
+            }
+            session.copy(id = freshId)
+        } else {
+            session
+        }
+
+        // Fail fast with a readable message: the old code fell through to
+        // `LocalDate.parse("")` with a bare DateTimeParseException.
+        require(updated.date.isNotBlank()) { "Refusing to save session ${updated.id}: blank date" }
+        val date = LocalDate.parse(updated.date)
+        val dir = fileManager.getHistoryDir(date.year, date.monthValue)
+        val fileName = sessionFileName(updated)
+        val target = File(dir, fileName)
+        val newRel = "${date.year}/${date.monthValue.toString().padStart(2, '0')}/$fileName"
+
+        // Snapshot the pre-existing file BEFORE writing: a re-save with a changed
+        // `date` moves the file, and the lookup below must not find the file we are
+        // about to write (same `_$id.md` suffix) instead of the stale one.
+        val staleFile = findSessionFileById(updated.id)?.takeIf { it.absolutePath != target.absolutePath }
+
+        AtomicFiles.writeTextAtomically(target, WorkoutParser.toMarkdown(updated))
+
+        // Delete the stale file at the old path, otherwise the orphan stays on disk
+        // AND in range scans, double counting tonnage/history (the old save() only
+        // ever added to the index).
+        staleFile?.let { stale ->
+            val staleRel = runCatching {
+                val monthDir = requireNotNull(stale.parentFile)
+                val yearDir = requireNotNull(monthDir.parentFile)
+                "${yearDir.name}/${monthDir.name}/${stale.name}"
+            }.getOrNull()
+            stale.delete()
+            if (staleRel != null && staleRel != newRel) {
+                updated.exercises.forEach { ex ->
+                    removeFromExerciseIndex(ex.exerciseId, staleRel)
+                }
+            }
+        }
+
+        // Keep exercise index up to date — one read+write per distinct exerciseId
+        val rel = newRel
+        val batch = ExerciseIndexBatch()
+        updated.exercises.forEach { ex -> batch.add(ex.exerciseId, rel) }
+        flushExerciseIndexBatch(batch)
+
+        // Refresh the per-exercise stats sidecars. Only a completed session carries data
+        // worth folding in; an in-progress save (autosave, back-out) leaves them untouched.
+        // Incremental merge — no history scan — so this stays cheap on the save path.
+        if (updated.completedAt.isNotBlank()) {
+            updated.exercises.map { it.exerciseId }.distinct().forEach { exId ->
+                // A missing/stale sidecar needs the full source history, never a
+                // current-schema cache made from only the newest session.
+                val base = readUsableSidecar(exId)
+                val merged = if (base == null) computeExerciseStats(exId)
+                    else ExerciseStatsCalculator.merge(exId, base, updated)
+                writeStatsSidecar(merged)
+            }
+            invalidateGitgraphCacheIfInWindow(date)
+        }
+
+        return updated
     }
 
     /**

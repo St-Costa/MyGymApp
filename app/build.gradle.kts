@@ -54,6 +54,14 @@ android {
 }
 
 dependencies {
+    // Upgrade vulnerable transitives without replacing the Polar SDK or encrypted store.
+    // Constraints apply only when the library is actually requested; do not use force().
+    constraints {
+        implementation(libs.gson) { because("CVE-2022-25647; keep Gson on a compatible 2.x release") }
+        implementation(libs.guava) { because("CVE-2020-8908, CVE-2023-2976 and CVE-2026-102554; retain Android flavor") }
+        implementation(libs.protobuf.lite) { because("Protobuf parsing DoS advisories through CVE-2024-7254; retain 3.x lite runtime") }
+        implementation(libs.commons.io) { because("CVE-2024-47554 in XmlStreamReader; Java 8 compatible") }
+    }
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -98,6 +106,9 @@ dependencies {
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)
+    // Exercise Polar's precompiled generated messages against the constrained runtime.
+    testImplementation(libs.protobuf.lite)
+    testImplementation(libs.gson)
 
     // Baseline Profile (docs/CHANGELOG.md § Baseline Profile): profileinstaller makes
     // ProfileInstaller install the shipped baseline-prof.txt AOT at first launch; the

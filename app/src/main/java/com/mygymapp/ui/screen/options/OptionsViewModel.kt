@@ -28,6 +28,15 @@ import com.mygymapp.data.sync.RepoSyncWorker
 import com.mygymapp.data.sync.RestoreApi
 import com.mygymapp.data.sync.RestorePathPolicy
 import com.mygymapp.data.sync.RestoreResult
+import com.mygymapp.data.sync.RepoSyncCoordinator
+import com.mygymapp.data.sync.RestoreCounts
+import com.mygymapp.data.sync.restoreInBatches
+import com.mygymapp.data.repository.ExerciseRepository
+import com.mygymapp.data.repository.RoutineRepository
+import com.mygymapp.data.DataChangedSignal
+import com.mygymapp.ui.screen.main.HomeStateLoader
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import com.mygymapp.data.util.AtomicFiles
 import com.mygymapp.data.sync.ScaleWeighInLedgerRepository
 import com.mygymapp.data.sync.ScaleWeighInSyncWorker
@@ -116,6 +125,10 @@ class OptionsViewModel @Inject constructor(
     private val ecgSyncLedgerRepository: EcgSyncLedgerRepository,
     private val repoLedgerRepository: RepoLedgerRepository,
     private val restoreApi: RestoreApi,
+    private val exerciseRepository: ExerciseRepository,
+    private val routineRepository: RoutineRepository,
+    private val dataChangedSignal: DataChangedSignal,
+    private val homeStateLoader: HomeStateLoader,
     private val backupVerifier: BackupVerifier,
     private val fileManager: FileManager,
     private val polarManager: PolarManager,
@@ -452,7 +465,7 @@ class OptionsViewModel @Inject constructor(
      * server lacks (a local-only draft must survive), and hash-diffed so an unchanged file
      * is skipped. After writing, the repo ledger entry is set to SENT so the next push
      * doesn't bounce the just-restored file back. Derived caches (`_idx`, `_stats`,
-     * `_gitgraph.yaml`) are left to rebuild lazily on next read.
+     * `_gitgraph.yaml`) are invalidated before history writes and rebuilt before catalog reload.
      *
      * Covers all record types on the server (sessions/readiness/scale/ecg/exercises/
      * routines) — a fresh install rebuilds its whole `history/` from here.
@@ -465,42 +478,63 @@ class OptionsViewModel @Inject constructor(
         }
         _uiState.value = _uiState.value.copy(syncIsRestoring = true, syncRestoreResult = null)
         viewModelScope.launch {
-            val serverUrl = syncConfigRepository.serverUrl()
-            val token = syncConfigRepository.bearerToken()
-            val result = withContext(Dispatchers.IO) {
-                // Fast path: one gzip'd tarball of every live file. `since=null` — an
-                // explicit restore always wants the full set, not the incremental delta.
-                when (val tar = restoreApi.fetchTarball(serverUrl, token, since = null)) {
-                    is RestoreResult.Tarball -> {
-                        val r = applyRestoredFiles(tar.members.map { it.relPath to it.bytes })
-                        if (tar.manifestSha.isNotBlank()) {
-                            syncConfigRepository.setLastTarballManifestSha(tar.manifestSha)
+            try {
+                RepoSyncCoordinator.withLock {
+                    try {
+                        val serverUrl = syncConfigRepository.serverUrl()
+                        val token = syncConfigRepository.bearerToken()
+                        val result = withContext(Dispatchers.IO) {
+                            // Fast path: one gzip'd tarball of every live file. `since=null` — an
+                            // explicit restore always wants the full set, not the incremental delta.
+                            when (val tar = restoreApi.fetchTarball(serverUrl, token, since = null)) {
+                                is RestoreResult.Tarball -> {
+                                    val r = applyRestoredFiles(tar.members.map { it.relPath to it.bytes }).summary()
+                                    if (tar.manifestSha.isNotBlank()) {
+                                        syncConfigRepository.setLastTarballManifestSha(tar.manifestSha)
+                                    }
+                                    r
+                                }
+                                is RestoreResult.Failure -> {
+                                    // Fallback: manifest + batched /v1/repo/files (older server, or the
+                                    // tarball endpoint unavailable).
+                                    restoreViaManifest(serverUrl, token)
+                                        ?: "Restore failed: ${tar.reason}"
+                                }
+                                else -> "Unexpected server response (tarball)."
+                            }
                         }
-                        r
+                        // The restore may have (re)written exercises/_settings.md bypassing
+                        // UserProfileRepository's cache — pick it up so the profile card shows
+                        // the restored values without an app restart.
+                        profileRepo.refresh()
+                        // Same for the paired-device mirror (exercises/_devices.md): heal the
+                        // SharedPreferences so both auto-reconnects work without re-pairing.
+                        knownPolarDeviceRepository.healFromBackup()
+                        knownScaleRepository.healFromBackup()
+                        refreshSyncStatus()
+                        _uiState.value = _uiState.value.copy(
+                            profile = profileRepo.get(),
+                            syncRestoreResult = result,
+                        )
+                    } finally {
+                        // Also heal a partial/cancelled restore before releasing the upload lock.
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            workoutRepository.migrateOldSessionFiles()
+                            exerciseRepository.reload()
+                            routineRepository.reload()
+                            dataChangedSignal.notifyExercisesChanged()
+                            dataChangedSignal.notifyRoutinesChanged()
+                            homeStateLoader.refresh(force = true)
+                        }
                     }
-                    is RestoreResult.Failure -> {
-                        // Fallback: manifest + batched /v1/repo/files (older server, or the
-                        // tarball endpoint unavailable).
-                        restoreViaManifest(serverUrl, token)
-                            ?: "Restore failed: ${tar.reason}"
-                    }
-                    else -> "Unexpected server response (tarball)."
                 }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                appLogger.e(TAG, "Restore failed", e)
+                _uiState.value = _uiState.value.copy(syncRestoreResult = "Restore failed: ${e.message}")
+            } finally {
+                _uiState.value = _uiState.value.copy(syncIsRestoring = false)
             }
-            // The restore may have (re)written exercises/_settings.md bypassing
-            // UserProfileRepository's cache — pick it up so the profile card shows
-            // the restored values without an app restart.
-            profileRepo.refresh()
-            // Same for the paired-device mirror (exercises/_devices.md): heal the
-            // SharedPreferences so both auto-reconnects work without re-pairing.
-            knownPolarDeviceRepository.healFromBackup()
-            knownScaleRepository.healFromBackup()
-            refreshSyncStatus()
-            _uiState.value = _uiState.value.copy(
-                profile = profileRepo.get(),
-                syncIsRestoring = false,
-                syncRestoreResult = result,
-            )
         }
     }
 
@@ -516,12 +550,13 @@ class OptionsViewModel @Inject constructor(
      * merge UI; `_conflicts/` is local-only (never enqueued, never matched by the
      * restore allowlist) and rides the tar backup. Prune it by hand if it grows.
      */
-    private suspend fun applyRestoredFiles(files: List<Pair<String, ByteArray>>): String {
+    private suspend fun applyRestoredFiles(files: List<Pair<String, ByteArray>>, downloadFailures: Int = 0): RestoreCounts {
+        if (files.any { it.first.startsWith("history/") }) workoutRepository.invalidateRestoredHistory()
         var restoredExercises = 0
         var restoredRoutines = 0
         var restoredOther = 0
         var overwritten = 0
-        var failed = 0
+        var failed = downloadFailures
         val conflictStamp = java.time.LocalDateTime.now()
             .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
         for ((relPath, bytes) in files) {
@@ -578,7 +613,12 @@ class OptionsViewModel @Inject constructor(
                     wrote = w,
                 )
             }
-            if (write.unchanged) continue
+            if (write.unchanged) {
+                if (relPath.startsWith("exercises/") || relPath.startsWith("routines/")) {
+                    repoLedgerRepository.markRestored(relPath, write.hash)
+                }
+                continue
+            }
             if (!write.wrote) { failed++; continue }
             if (write.overwroteLocal) overwritten++
             when {
@@ -597,8 +637,11 @@ class OptionsViewModel @Inject constructor(
                 else -> restoredOther++
             }
         }
-        return buildRestoreSummary(restoredExercises, restoredRoutines, restoredOther, overwritten, failed)
+        return RestoreCounts(restoredExercises, restoredRoutines, restoredOther, overwritten, failed)
     }
+
+    private fun RestoreCounts.summary(): String =
+        buildRestoreSummary(exercises, routines, other, overwritten, failed)
 
     /** Fallback restore: `GET /v1/manifest`, then batched `POST /v1/repo/files`. */
     private suspend fun restoreViaManifest(serverUrl: String, token: String): String? {
@@ -614,18 +657,15 @@ class OptionsViewModel @Inject constructor(
                         .digest(target.readBytes()).joinToString("") { "%02x".format(it) }
                 } else null
                 localHash != entry.contentHash
-            }.map { it.relPath }
+            }
         }
         if (wanted.isEmpty()) return "Already in sync, nothing to restore"
 
-        val pulled = mutableListOf<Pair<String, ByteArray>>()
-        wanted.chunked(500).forEach { chunk ->
-            when (val f = restoreApi.fetchFiles(serverUrl, token, chunk)) {
-                is RestoreResult.Files -> f.files.forEach { bf -> bf.bytes?.let { pulled += bf.relPath to it } }
-                else -> { /* partial — applyRestoredFiles reports the shortfall as failures */ }
-            }
-        }
-        return applyRestoredFiles(pulled)
+        return restoreInBatches(
+            wanted,
+            fetch = { paths -> restoreApi.fetchFiles(serverUrl, token, paths) },
+            apply = { files, failures -> applyRestoredFiles(files, failures) },
+        ).summary()
     }
 
     // ─── Backup round-trip check (docs/BACKUP.md §3.7) ──────────────────────

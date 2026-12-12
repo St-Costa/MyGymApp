@@ -48,11 +48,11 @@ private val RED = Color(0xFFF85149)
  */
 @Composable
 fun BackupVerifyBox(
+    modifier: Modifier = Modifier,
     running: Boolean = false,
     progressText: String? = null,
     error: String? = null,
     report: BackupVerifyReport? = null,
-    modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier

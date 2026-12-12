@@ -115,17 +115,17 @@ class RepoLedgerRepository @Inject constructor(
 
     private fun writeAllUnlocked(entries: Map<String, RepoLedgerEntry>) {
         val sb = StringBuilder()
-        sb.appendLine("files:")
+        sb.appendLine(if (entries.isEmpty()) "files: {}" else "files:")
         for ((relPath, entry) in entries) {
             // Quoted: the key contains '/' and '-' and would otherwise be an awkward YAML
             // scalar. A leading '"' in the key itself is not possible (slugify strips it).
-            sb.appendLine("  \"$relPath\":")
+            sb.appendLine("  \"${escapeLedgerString(relPath)}\":")
             sb.appendLine("    op: ${entry.op}")
             sb.appendLine("    status: ${entry.status.name}")
             sb.appendLine("    attempts: ${entry.attempts}")
-            sb.appendLine("    lastAttemptAt: \"${entry.lastAttemptAt}\"")
-            sb.appendLine("    lastError: \"${entry.lastError.replace("\"", "'")}\"")
-            sb.appendLine("    contentHash: \"${entry.contentHash}\"")
+            sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
+            sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
+            sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -194,32 +194,38 @@ class RepoLedgerRepository @Inject constructor(
         }
     }
 
-    suspend fun markSent(relPath: String) = withContext(Dispatchers.IO) {
+    suspend fun markSent(expected: RepoLedgerEntry, deliveredHash: String = expected.contentHash) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val relPath = expected.relPath
             val all = readAllUnlocked()
-            val existing = all[relPath] ?: return@withLock
+            val existing = all[relPath] ?: return@withLock false
+            if (existing != expected) return@withLock false
             val nextStatus = if (existing.op == "delete") SyncStatus.DELETED_SENT else SyncStatus.SENT
-            if (!existing.status.canTransitionTo(nextStatus)) return@withLock
+            if (!existing.status.canTransitionTo(nextStatus)) return@withLock false
             all[relPath] = existing.copy(
                 status = nextStatus,
                 attempts = existing.attempts + 1,
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
+                contentHash = deliveredHash,
             )
             writeAllUnlocked(all)
+            true
         }
     }
 
-    suspend fun markFailed(relPath: String, error: String) = withContext(Dispatchers.IO) {
+    suspend fun markFailed(expected: RepoLedgerEntry, error: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val relPath = expected.relPath
             val all = readAllUnlocked()
-            val existing = all[relPath] ?: return@withLock
+            val existing = all[relPath] ?: return@withLock false
+            if (existing != expected) return@withLock false
             // A delete that failed stays DELETED_PENDING (still a tombstone to deliver);
             // an upsert that failed goes to FAILED (still retryable, same as the other
             // ledgers — FAILED is a diagnostics status, not a dead-letter state).
             val nextStatus =
                 if (existing.op == "delete") SyncStatus.DELETED_PENDING else SyncStatus.FAILED
-            if (!existing.status.canTransitionTo(nextStatus)) return@withLock
+            if (!existing.status.canTransitionTo(nextStatus)) return@withLock false
             all[relPath] = existing.copy(
                 status = nextStatus,
                 attempts = existing.attempts + 1,
@@ -230,6 +236,7 @@ class RepoLedgerRepository @Inject constructor(
                 lastError = error.take(500).replace(Regex("[\\r\\n]+"), " "),
             )
             writeAllUnlocked(all)
+            true
         }
     }
 

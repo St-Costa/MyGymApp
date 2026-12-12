@@ -194,7 +194,7 @@ class SessionProgressViewModel @Inject constructor(
     }
 
     private suspend fun refreshSyncStatus() {
-        if (!syncConfigRepository.isConfigured() || !syncConfigRepository.isEnabled()) {
+        if (!syncConfigRepository.isConfigured()) {
             _uiState.value = _uiState.value.copy(syncStatus = SessionSyncStatus.SYNC_OFF)
             return
         }

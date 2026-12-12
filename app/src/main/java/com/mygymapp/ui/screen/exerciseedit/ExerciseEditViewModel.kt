@@ -23,6 +23,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.mygymapp.data.util.SaveOnce
+import com.mygymapp.data.util.AppLogger
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 
 data class ExerciseEditUiState(
@@ -52,6 +55,7 @@ data class ExerciseEditUiState(
     val existingBodyparts: List<String> = emptyList(),
     val isNew: Boolean = true,
     val deleted: Boolean = false,
+    val saveError: String? = null,
 )
 
 @HiltViewModel
@@ -59,6 +63,7 @@ class ExerciseEditViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val exerciseRepository: ExerciseRepository,
     private val dataChangedSignal: DataChangedSignal,
+    private val appLogger: AppLogger,
 ) : ViewModel() {
 
     private val exerciseId: String? = savedStateHandle.get<String>("id")?.takeIf { it.isNotBlank() }
@@ -174,34 +179,39 @@ class ExerciseEditViewModel @Inject constructor(
 
     // Called from the Screen's back button / BackHandler before popBackStack().
     // Saves synchronously so the list screen sees fresh cache data immediately.
-    private var savedExplicitly = false
+    private val saveGate = SaveOnce()
 
     fun onFavoriteChange(value: Boolean) {
         _uiState.value = _uiState.value.copy(isFavorite = value)
     }
 
-    suspend fun saveNow() {
-        val state = _uiState.value
-        if (!state.isSavable()) return
-        exerciseRepository.save(state.toExercise())
-        dataChangedSignal.notifyExercisesChanged()
-        savedExplicitly = true
+    suspend fun saveNow(): Boolean {
+        return try {
+            saveGate.save {
+                val state = _uiState.value
+                if (state.isSavable()) {
+                    val saved = exerciseRepository.save(state.toExercise())
+                    // Preserve a minted id even if notification/navigation is subsequently cancelled.
+                    _uiState.value = _uiState.value.copy(id = saved.id, isNew = false)
+                    dataChangedSignal.notifyExercisesChanged()
+                }
+                _uiState.value = _uiState.value.copy(saveError = null)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            appLogger.e("ExerciseEdit", "Save failed", e)
+            _uiState.value = _uiState.value.copy(saveError = "Could not save. Please retry Back.")
+            false
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
-        if (savedExplicitly) return
-        val state = _uiState.value
-        if (!state.isSavable()) return
         clearScope.launch {
-            try {
-                exerciseRepository.save(state.toExercise())
-                dataChangedSignal.notifyExercisesChanged()
-            } finally {
-                clearScope.cancel()
-            }
+            try { saveNow() } finally { clearScope.cancel() }
         }
     }
+
 }
 
 /**

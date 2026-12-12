@@ -14,6 +14,20 @@ import org.junit.Test
  */
 class LinkRecoveryTest {
 
+    @org.junit.Test
+    fun `HR subscription with no first sample restarts after its own timeout`() {
+        val decision = hrWatchdogDecision(
+            receivingData = false, lastHrSampleAtMs = 0, hrStreamRunning = true,
+            nowMs = 20_001, staleAfterMs = 5_000, streamStartedAtMs = 5_000,
+        )
+        org.junit.Assert.assertTrue(decision.restartStream)
+        org.junit.Assert.assertFalse(decision.markStaleDisplay)
+        org.junit.Assert.assertFalse(hrWatchdogDecision(
+            receivingData = false, lastHrSampleAtMs = 0, hrStreamRunning = true,
+            nowMs = 20_001, staleAfterMs = 5_000, streamStartedAtMs = 20_000,
+        ).restartStream)
+    }
+
     // ─── Reconnect tick ───
 
     @Test

@@ -18,6 +18,13 @@ High-level map of the codebase. For per-file details read the source — this do
 
 ## Package layout
 
+Phase 208: `SaveOnce` (`data/util/`) coordinates editor saves and navigation;
+`SyncUploadFiles` and conditional ledger outcomes (`data/sync/`) bind requests to
+their content versions; `RestoreBatch` validates manifest fallback responses.
+`WorkoutRepository.updateSession` owns atomic session mutations, while
+`saveExerciseSlots` merges a screen's slots into the current session. Restore reloads
+both catalog singletons and rebuilds history indices before notifying consumers.
+
 ```
 com.mygymapp/
 ├── MyGymApp.kt              — Application + Hilt entry + Coil ImageLoaderFactory
@@ -148,7 +155,8 @@ Self-hosted server sync (`data/sync/`) has its own ledger/API/worker triple per 
 - Repositories use `withContext(Dispatchers.IO)` + `Mutex` on mutating ops.
 - Coroutine scopes:
   - `viewModelScope` — screen-lifecycle work.
-  - `clearScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)` — used **only** in `onCleared()` of the edit ViewModels to guarantee save completion after the VM is torn down. Cancellation happens in `finally` after save. See [CONVENTIONS.md](CONVENTIONS.md#onclearedsave).
+  - `clearScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)` — editor teardown and exercise completion/exit writes survive VM teardown. Exercise Back calls `requestExit()` and waits for `exitSavedEvent`; `onCleared()` joins pending writes or performs an idle fallback before cancellation. It does not survive process death. See [CONVENTIONS.md](CONVENTIONS.md#per-exercise-viewmodels-exercisesessionviewmodel).
+- Home refresh uses `HomeRefreshRunner`: locked lazy-job reservation and generation-checked publication prevent concurrent/stale loads from replacing current state.
 - `DataChangedSignal` uses two `MutableSharedFlow(extraBufferCapacity=1)` for cross-VM invalidation.
 - Polar work is RxJava (SDK constraint). Each `Disposable` is disposed before reassigning.
 

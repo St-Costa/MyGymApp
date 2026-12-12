@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -60,7 +61,7 @@ class StopwatchService : Service() {
     private var loopCount = 1
 
     // Reused across every tick to avoid per-second allocations during a stretch workout.
-    private val timerBitmap: Bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+    private val timerBitmap: Bitmap = createBitmap(96, 96, Bitmap.Config.ARGB_8888)
     private val timerCanvas = Canvas(timerBitmap)
     private val timerBgRect = RectF(0f, 0f, 96f, 96f)
     private val timerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)

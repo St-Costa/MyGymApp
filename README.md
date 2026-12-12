@@ -52,7 +52,7 @@ A personal Android gym tracking app built with Kotlin and Jetpack Compose. Inspi
 ## Building
 
 ```bash
-# Debug APK (JDK 21 — the default JDK 25 breaks Gradle; Sprint 4 pins the toolchain)
+# Debug APK (JDK 21 — pinned compilation toolchain; daemon needs a compatible JVM)
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug
 ```
 
@@ -79,6 +79,7 @@ Developer documentation lives in [`docs/`](docs/):
 | [vitafit-cloud-api.md](docs/vitafit-cloud-api.md) | VitaFit scale history import / cloud API notes |
 | [CHANGELOG.md](docs/CHANGELOG.md) | Phase history |
 | [BACKLOG.md](docs/BACKLOG.md) | Known-pending work (device checks, deferred items) |
+| [AUDIT-2026-12-12.md](docs/AUDIT-2026-12-12.md) | Bug audit, all 29 state-machine areas and Phase 208 correction status |
 | [FUNCTIONAL_SPEC.md](docs/FUNCTIONAL_SPEC.md) | Original Italian functional spec |
 | [polar/implementation-guide.md](docs/polar/implementation-guide.md) | Deep-dive on the Polar subsystem (formulas, references) |
 | [polar/testing-checklist.md](docs/polar/testing-checklist.md) | Manual test checklist for a Polar session |
