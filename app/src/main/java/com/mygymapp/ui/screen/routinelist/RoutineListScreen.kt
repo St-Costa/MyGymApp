@@ -1,15 +1,22 @@
 package com.mygymapp.ui.screen.routinelist
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -28,16 +35,32 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mygymapp.data.model.FIXED_DAILY_ROUTINE_ID
 import com.mygymapp.data.model.Routine
 import com.mygymapp.ui.components.EmptyStateBox
 import com.mygymapp.ui.components.FullscreenLoading
+import kotlinx.coroutines.launch
+
+private val weekdays = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,16 +108,115 @@ fun RoutineListScreen(
                 paddingValues = padding,
             )
             else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(padding),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(items = uiState.routines, key = { it.id }) { routine ->
-                        RoutineItem(
-                            routine = routine,
-                            onClick = { onNavigateToEdit(routine.id) },
-                            onToggleEnabled = { viewModel.toggleEnabled(routine) },
+                val listState = rememberLazyListState()
+                val scope = rememberCoroutineScope()
+                val dayBounds = remember { mutableStateMapOf<String, Rect>() }
+                var listOrigin by remember { mutableStateOf(Offset.Zero) }
+                var draggedRoutine by remember { mutableStateOf<Routine?>(null) }
+                var dragPosition by remember { mutableStateOf(Offset.Zero) }
+                val active = uiState.routines.filter { it.enabled && it.id != FIXED_DAILY_ROUTINE_ID }
+                val inactive = uiState.routines.filter { !it.enabled && it.id != FIXED_DAILY_ROUTINE_ID }
+                val fixed = uiState.routines.firstOrNull { it.id == FIXED_DAILY_ROUTINE_ID }
+                Box(modifier = Modifier.fillMaxSize().padding(padding).onGloballyPositioned { listOrigin = it.boundsInRoot().topLeft }) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        (weekdays + "Unassigned").forEach { day ->
+                            if (day == "Unassigned" && active.none { it.day.isBlank() || weekdays.none { weekday -> weekday.equals(it.day, true) } }) return@forEach
+                            item(key = "day_$day") {
+                                Text(
+                                    text = day,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .onGloballyPositioned { dayBounds[day] = it.boundsInRoot() }
+                                        .heightIn(min = 40.dp)
+                                        .padding(top = 12.dp, bottom = 2.dp),
+                                )
+                            }
+                            items(active.filter { if (day == "Unassigned") weekdays.none { weekday -> weekday.equals(it.day, true) } else it.day.equals(day, true) }, key = { "active_${it.id}" }) { routine ->
+                                var cardBounds by remember { mutableStateOf(Rect.Zero) }
+                                RoutineItem(
+                                    routine = routine,
+                                    onClick = { onNavigateToEdit(routine.id) },
+                                    onToggleEnabled = { viewModel.toggleEnabled(routine) },
+                                    modifier = Modifier
+                                        .onGloballyPositioned {
+                                            cardBounds = it.boundsInRoot()
+                                            dayBounds["${day}_${routine.id}"] = cardBounds
+                                        }
+                                        .pointerInput(routine.id) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { start ->
+                                                    draggedRoutine = routine
+                                                    dragPosition = cardBounds.topLeft + start
+                                                },
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    dragPosition += amount
+                                                    val viewport = listState.layoutInfo.viewportSize.height.toFloat()
+                                                    val localY = dragPosition.y - listOrigin.y
+                                                    if (localY > viewport - 80.dp.toPx()) {
+                                                        scope.launch { listState.scrollBy(24.dp.toPx()) }
+                                                    } else if (localY < 80.dp.toPx()) {
+                                                        scope.launch { listState.scrollBy(-24.dp.toPx()) }
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+                                                    dayBounds.entries.firstOrNull { (key, bounds) ->
+                                                        bounds.contains(dragPosition) &&
+                                                            ("day_$key" in visibleKeys || "active_${key.substringAfter('_', "")}" in visibleKeys)
+                                                    }
+                                                        ?.key?.substringBefore('_')?.takeIf { it in weekdays }
+                                                        ?.let { viewModel.moveToDay(routine.id, it) }
+                                                    draggedRoutine = null
+                                                },
+                                                onDragCancel = { draggedRoutine = null },
+                                            )
+                                        },
+                                )
+                            }
+                        }
+                        if (fixed != null) {
+                            item(key = "fixed_daily") {
+                                RoutineItem(
+                                    routine = fixed,
+                                    onClick = { onNavigateToEdit(fixed.id) },
+                                    onToggleEnabled = {},
+                                )
+                            }
+                        }
+                        if (inactive.isNotEmpty()) {
+                            item(key = "inactive_header") {
+                                Text(
+                                    "Routine non attive",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
+                                )
+                            }
+                            items(inactive, key = { "inactive_${it.id}" }) { routine ->
+                                RoutineItem(
+                                    routine = routine,
+                                    onClick = { onNavigateToEdit(routine.id) },
+                                    onToggleEnabled = { viewModel.toggleEnabled(routine) },
+                                )
+                            }
+                        }
+                    }
+                    draggedRoutine?.let { routine ->
+                        Text(
+                            routine.name,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier
+                                .offset { IntOffset((dragPosition.x - listOrigin.x).toInt(), (dragPosition.y - listOrigin.y).toInt()) }
+                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -108,11 +230,12 @@ private fun RoutineItem(
     routine: Routine,
     onClick: () -> Unit,
     onToggleEnabled: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val isFixed = routine.id == FIXED_DAILY_ROUTINE_ID
     Card(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),

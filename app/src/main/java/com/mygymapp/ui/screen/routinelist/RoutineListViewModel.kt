@@ -52,6 +52,17 @@ class RoutineListViewModel @Inject constructor(
         }
     }
 
+    fun moveToDay(routineId: String, day: String) {
+        val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return
+        if (!routine.enabled || routine.id == FIXED_DAILY_ROUTINE_ID || routine.day.equals(day, true)) return
+        viewModelScope.launch {
+            val updated = routineRepository.save(routine.copy(day = day.lowercase()))
+            _uiState.value = _uiState.value.copy(
+                routines = _uiState.value.routines.map { if (it.id == routineId) updated else it }
+            )
+        }
+    }
+
     fun deleteRoutine(id: String) {
         if (id == FIXED_DAILY_ROUTINE_ID) return
         viewModelScope.launch {

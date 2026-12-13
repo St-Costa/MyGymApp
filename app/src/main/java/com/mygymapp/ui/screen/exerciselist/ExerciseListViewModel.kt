@@ -113,7 +113,7 @@ class ExerciseListViewModel @Inject constructor(
         .filter { it.type != ExerciseType.CARDIO }
         .map { it.bodypart.ifBlank { "Other" } }
         .distinct()
-        .sorted()
+        .sortedWith(String.CASE_INSENSITIVE_ORDER)
 
     fun onSearchQueryChange(query: String) {
         _uiState.value = _uiState.value.copy(searchQuery = query)
@@ -151,12 +151,13 @@ class ExerciseListViewModel @Inject constructor(
             .filter { selectedBodypart == null || it.bodypart.ifBlank { "Other" } == selectedBodypart }
             .filter { !favoritesOnly || it.isFavorite }
         val (cardio, rest) = filtered.partition { it.type == ExerciseType.CARDIO }
-        // Within each bodypart group, stretch exercises come before strength ones.
+        // Keep both sections and exercises stable when repository order changes after edits.
         val grouped = rest
             .groupBy { it.bodypart.ifBlank { "Other" } }
-            .mapValues { (_, exercises) -> exercises.sortedBy { it.type != ExerciseType.STRETCH } }
+            .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+            .mapValues { (_, exercises) -> exercises.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }) }
         _uiState.value = _uiState.value.copy(
-            cardioExercises = cardio.sortedBy { it.name },
+            cardioExercises = cardio.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
             exercisesByBodypart = grouped,
         )
     }

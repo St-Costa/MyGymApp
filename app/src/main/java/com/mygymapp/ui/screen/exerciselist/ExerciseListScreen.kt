@@ -1,14 +1,19 @@
 package com.mygymapp.ui.screen.exerciselist
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -24,7 +29,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -35,9 +39,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mygymapp.data.model.ExerciseType
 import com.mygymapp.ui.components.EmptyStateBox
@@ -89,23 +97,37 @@ fun ExerciseListScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = viewModel::onSearchQueryChange,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = { Text("Search exercises") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear")
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                BasicTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = viewModel::onSearchQueryChange,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            if (uiState.searchQuery.isEmpty()) {
+                                Text("Search exercises", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            innerTextField()
                         }
+                    },
+                )
+                if (uiState.searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.onSearchQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(20.dp))
                     }
-                },
-                singleLine = true,
-            )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -118,12 +140,19 @@ fun ExerciseListScreen(
                     FilterChip(
                         selected = selected,
                         onClick = { viewModel.onTypeFilterChange(type) },
+                        modifier = Modifier.semantics {
+                            contentDescription = when (type) {
+                                ExerciseType.FORZA -> "Strength"
+                                ExerciseType.CARDIO -> "Cardio"
+                                ExerciseType.STRETCH -> "Stretch"
+                            }
+                        },
                         label = {
                             Text(
                                 when (type) {
-                                    ExerciseType.FORZA -> "Strength"
-                                    ExerciseType.CARDIO -> "Cardio"
-                                    ExerciseType.STRETCH -> "Stretch"
+                                    ExerciseType.FORZA -> "💪"
+                                    ExerciseType.CARDIO -> "❤️"
+                                    ExerciseType.STRETCH -> "🤸"
                                 }
                             )
                         },
@@ -169,7 +198,8 @@ fun ExerciseListScreen(
                     FilterChip(
                         selected = false,
                         onClick = { choicesExpanded = !choicesExpanded },
-                        label = { Text("Bodypart") },
+                        modifier = Modifier.semantics { contentDescription = "Bodypart" },
+                        label = { Text("🦵 Bodypart") },
                     )
                     if (selectedBodypart != null) {
                         FilterChip(
