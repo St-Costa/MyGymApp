@@ -2,6 +2,10 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 212 — Routine: tocco e trascinamento distinti
+
+Le intestazioni dei giorni e lo spazio fino alla prima scheda sono stati compattati. Le routine attive si trascinano subito dalla maniglia dedicata, con l'intera scheda sotto il dito; il tocco sul resto della scheda apre l'editor e l'interruttore resta l'unico controllo che cambia lo stato attivo. L'editor conserva il flag `enabled` della routine esistente nel salvataggio: aprire e uscire da una routine disattivata non la riattiva più. Aggiunto un test di regressione per il salvataggio di routine disattivate.
+
 ## Phase 211 — Trascinamento e filtri più compatti
 
 Nell'editor routine le maniglie degli esercizi e dei superset avviano il trascinamento senza attesa da pressione prolungata; aumentata l'area della maniglia, spostato il titolo degli esercizi a destra, ridotti gli spazi delle schede e tolta l'etichetta "Rep range:". Nella lista routine il trascinamento mostra l'intera scheda e la destinazione usa la sovrapposizione con intestazioni e schede dei giorni, con intestazioni più ampie. Nella lista esercizi il filtro per parte del corpo è la sola emoji 🦵 accanto alla stella, mostra lo stato selezionato e apre le scelte solo al tocco; il suggerimento "Search exercises" scompare quando il campo riceve il focus. Verificati compilazione e test JVM; installazione debug con backup verificato sul telefono.

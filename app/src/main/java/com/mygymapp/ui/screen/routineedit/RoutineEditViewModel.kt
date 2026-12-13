@@ -44,6 +44,7 @@ data class RoutineEditUiState(
     val id: String = "",
     val name: String = "",
     val day: String = "",
+    val enabled: Boolean = true,
     val exercises: List<RoutineExerciseUi> = emptyList(),
     val isNew: Boolean = true,
     val deleted: Boolean = false,
@@ -197,6 +198,7 @@ internal fun buildRoutine(state: RoutineEditUiState): Routine = Routine(
     id = state.id,
     name = state.name.trim(),
     day = state.day,
+    enabled = state.enabled,
     exercises = state.exercises.mapIndexed { index, ex ->
         RoutineExercise(
             exerciseId = ex.exerciseId,
@@ -257,6 +259,7 @@ class RoutineEditViewModel @Inject constructor(
                         id = routine.id,
                         name = routine.name,
                         day = routine.day,
+                        enabled = routine.enabled,
                         exercises = exerciseUis,
                         isNew = false,
                         isFixedDaily = routine.id == FIXED_DAILY_ROUTINE_ID,

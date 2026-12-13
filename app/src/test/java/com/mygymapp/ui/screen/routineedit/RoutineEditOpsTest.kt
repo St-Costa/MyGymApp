@@ -148,4 +148,9 @@ class RoutineEditOpsTest {
         assertEquals("monday", routine.day)
         assertEquals("rt-1", routine.id)
     }
+
+    @Test
+    fun `editing a disabled routine keeps it disabled`() {
+        assertFalse(buildRoutine(state().copy(enabled = false)).enabled)
+    }
 }

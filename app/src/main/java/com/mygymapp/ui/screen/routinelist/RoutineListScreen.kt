@@ -1,7 +1,7 @@
 package com.mygymapp.ui.screen.routinelist
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -126,7 +128,7 @@ fun RoutineListScreen(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         (weekdays + "Unassigned").forEach { day ->
                             if (day == "Unassigned" && active.none { it.day.isBlank() || weekdays.none { weekday -> weekday.equals(it.day, true) } }) return@forEach
@@ -138,12 +140,13 @@ fun RoutineListScreen(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.fillMaxWidth()
                                         .onGloballyPositioned { dayBounds["day_$day"] = it.boundsInRoot() }
-                                        .heightIn(min = 56.dp)
-                                        .padding(top = 12.dp, bottom = 2.dp),
+                                        .heightIn(min = 24.dp)
+                                        .padding(top = 4.dp),
                                 )
                             }
                             items(active.filter { if (day == "Unassigned") weekdays.none { weekday -> weekday.equals(it.day, true) } else it.day.equals(day, true) }, key = { "active_${it.id}" }) { routine ->
                                 var cardBounds by remember { mutableStateOf(Rect.Zero) }
+                                var handleBounds by remember { mutableStateOf(Rect.Zero) }
                                 RoutineItem(
                                     routine = routine,
                                     onClick = { onNavigateToEdit(routine.id) },
@@ -153,14 +156,16 @@ fun RoutineListScreen(
                                         .onGloballyPositioned {
                                             cardBounds = it.boundsInRoot()
                                             dayBounds["active_${routine.id}"] = cardBounds
-                                        }
+                                        },
+                                    dragHandleModifier = Modifier
+                                        .onGloballyPositioned { handleBounds = it.boundsInRoot() }
                                         .pointerInput(routine.id) {
-                                            detectDragGesturesAfterLongPress(
+                                            detectDragGestures(
                                                 onDragStart = { start ->
                                                     draggedRoutine = routine
                                                     draggedCardBounds = cardBounds
-                                                    dragGrabOffset = start
-                                                    dragPosition = cardBounds.topLeft + start
+                                                    dragGrabOffset = handleBounds.topLeft - cardBounds.topLeft + start
+                                                    dragPosition = handleBounds.topLeft + start
                                                 },
                                                 onDrag = { change, amount ->
                                                     change.consume()
@@ -236,6 +241,7 @@ fun RoutineListScreen(
                             routine = routine,
                             onClick = {},
                             onToggleEnabled = {},
+                            dragHandleModifier = Modifier,
                             isDragPreview = true,
                             modifier = Modifier
                                 .offset {
@@ -259,6 +265,7 @@ private fun RoutineItem(
     onClick: () -> Unit,
     onToggleEnabled: () -> Unit,
     modifier: Modifier = Modifier,
+    dragHandleModifier: Modifier? = null,
     isDragPreview: Boolean = false,
 ) {
     val isFixed = routine.id == FIXED_DAILY_ROUTINE_ID
@@ -278,6 +285,14 @@ private fun RoutineItem(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (dragHandleModifier != null) {
+                Box(
+                    modifier = Modifier.size(40.dp).then(dragHandleModifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Menu, contentDescription = "Drag routine to another day")
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = routine.name,
