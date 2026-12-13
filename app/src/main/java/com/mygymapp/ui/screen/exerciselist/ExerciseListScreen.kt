@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +65,10 @@ fun ExerciseListScreen(
     viewModel: ExerciseListViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var searchFocused by remember { mutableStateOf(false) }
+    var choicesExpanded by remember { mutableStateOf(false) }
+    val selectedBodypart = uiState.selectedBodypart
+    val showBodypartFilter = uiState.switchBodypart.isBlank() && uiState.availableBodyparts.isNotEmpty()
 
     Scaffold(
         topBar = {
@@ -110,12 +115,13 @@ fun ExerciseListScreen(
                 BasicTextField(
                     value = uiState.searchQuery,
                     onValueChange = viewModel::onSearchQueryChange,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                        .onFocusChanged { searchFocused = it.isFocused },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { innerTextField ->
                         Box {
-                            if (uiState.searchQuery.isEmpty()) {
+                            if (uiState.searchQuery.isEmpty() && !searchFocused) {
                                 Text("Search exercises", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             innerTextField()
@@ -178,40 +184,17 @@ fun ExerciseListScreen(
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     ),
                 )
-            }
-            // Hidden in the "Switch exercise" picker (switchBodypart non-blank): the list
-            // is already locked to that bodypart, so the row would only ever show one chip.
-            if (uiState.switchBodypart.isBlank() && uiState.availableBodyparts.isNotEmpty()) {
-                // "Bodypart" always stays put and toggles the choices row below it. Picking
-                // one adds a second chip to its right showing that bodypart, in selected
-                // style; tapping that chip clears the filter (chip disappears). Tapping
-                // "Bodypart" again re-opens the choices row (minus whichever is already
-                // selected) to swap to a different bodypart.
-                var choicesExpanded by remember { mutableStateOf(false) }
-                val selectedBodypart = uiState.selectedBodypart
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                if (showBodypartFilter) {
                     FilterChip(
-                        selected = false,
+                        selected = selectedBodypart != null,
                         onClick = { choicesExpanded = !choicesExpanded },
                         modifier = Modifier.semantics { contentDescription = "Bodypart" },
-                        label = { Text("🦵 Bodypart") },
+                        label = { Text("🦵") },
                     )
-                    if (selectedBodypart != null) {
-                        FilterChip(
-                            selected = true,
-                            onClick = {
-                                viewModel.onBodypartFilterChange(selectedBodypart) // clears (toggle-off)
-                                choicesExpanded = false
-                            },
-                            label = { Text(selectedBodypart) },
-                        )
-                    }
                 }
+            }
+            // Show bodypart choices only while the leg filter is expanded.
+            if (showBodypartFilter) {
                 if (choicesExpanded) {
                     FlowRow(
                         modifier = Modifier
@@ -220,18 +203,16 @@ fun ExerciseListScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
-                        uiState.availableBodyparts
-                            .filter { it != selectedBodypart }
-                            .forEach { bodypart ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        viewModel.onBodypartFilterChange(bodypart)
-                                        choicesExpanded = false
-                                    },
-                                    label = { Text(bodypart) },
-                                )
-                            }
+                        uiState.availableBodyparts.forEach { bodypart ->
+                            FilterChip(
+                                selected = bodypart == selectedBodypart,
+                                onClick = {
+                                    viewModel.onBodypartFilterChange(bodypart)
+                                    choicesExpanded = false
+                                },
+                                label = { Text(bodypart) },
+                            )
+                        }
                     }
                 }
             }

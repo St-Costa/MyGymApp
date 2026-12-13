@@ -1,11 +1,12 @@
 package com.mygymapp.ui.screen.routineedit
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -487,8 +488,8 @@ private fun SupersetContainer(
         ),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // Header: drag handle + "SUPERSET" label + unlink button
             Row(
@@ -496,14 +497,11 @@ private fun SupersetContainer(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Default.Menu,
-                    contentDescription = "Drag to reorder",
-                    tint = primaryColor,
+                Box(
                     modifier = Modifier
-                        .padding(end = 8.dp)
+                        .size(40.dp)
                         .pointerInput(Unit) {
-                            detectDragGesturesAfterLongPress(
+                            detectDragGestures(
                                 onDragStart = { onDragStart() },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
@@ -513,7 +511,10 @@ private fun SupersetContainer(
                                 onDragCancel = { onDragCancel() },
                             )
                         },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Menu, contentDescription = "Drag to reorder", tint = primaryColor)
+                }
                 Text(
                     text = if (exercises.size >= 3) "SUPERSET ×${exercises.size}" else "SUPERSET",
                     style = MaterialTheme.typography.labelMedium,
@@ -604,8 +605,8 @@ private fun RoutineExerciseItem(
         ),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             // Header row: drag handle | name | superset link | delete
             Row(
@@ -614,14 +615,11 @@ private fun RoutineExerciseItem(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showDragHandle) {
-                    Icon(
-                        imageVector = Icons.Default.Menu,
-                        contentDescription = "Drag to reorder",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Box(
                         modifier = Modifier
-                            .padding(end = 8.dp)
+                            .size(40.dp)
                             .pointerInput(Unit) {
-                                detectDragGesturesAfterLongPress(
+                                detectDragGestures(
                                     onDragStart = { onDragStart() },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
@@ -631,12 +629,19 @@ private fun RoutineExerciseItem(
                                     onDragCancel = { onDragCancel() },
                                 )
                             },
-                    )
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Menu,
+                            contentDescription = "Drag to reorder",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Text(
                     text = exercise.exerciseName,
                     style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(start = if (showDragHandle) 6.dp else 0.dp),
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -695,13 +700,12 @@ private fun RoutineExerciseItem(
                 )
 
                 if (exercise.exerciseType == ExerciseType.FORZA) {
-                    // Rep range: label + centered pickers with large numbers
+                    // Centered pickers with large numbers
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("Rep range:", style = MaterialTheme.typography.bodyMedium)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

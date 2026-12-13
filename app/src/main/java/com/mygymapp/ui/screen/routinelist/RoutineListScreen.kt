@@ -1,7 +1,6 @@
 package com.mygymapp.ui.screen.routinelist
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,15 +44,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mygymapp.data.model.FIXED_DAILY_ROUTINE_ID
 import com.mygymapp.data.model.Routine
@@ -114,6 +115,9 @@ fun RoutineListScreen(
                 var listOrigin by remember { mutableStateOf(Offset.Zero) }
                 var draggedRoutine by remember { mutableStateOf<Routine?>(null) }
                 var dragPosition by remember { mutableStateOf(Offset.Zero) }
+                var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
+                var draggedCardBounds by remember { mutableStateOf(Rect.Zero) }
+                val density = LocalDensity.current
                 val active = uiState.routines.filter { it.enabled && it.id != FIXED_DAILY_ROUTINE_ID }
                 val inactive = uiState.routines.filter { !it.enabled && it.id != FIXED_DAILY_ROUTINE_ID }
                 val fixed = uiState.routines.firstOrNull { it.id == FIXED_DAILY_ROUTINE_ID }
@@ -133,8 +137,8 @@ fun RoutineListScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.fillMaxWidth()
-                                        .onGloballyPositioned { dayBounds[day] = it.boundsInRoot() }
-                                        .heightIn(min = 40.dp)
+                                        .onGloballyPositioned { dayBounds["day_$day"] = it.boundsInRoot() }
+                                        .heightIn(min = 56.dp)
                                         .padding(top = 12.dp, bottom = 2.dp),
                                 )
                             }
@@ -145,14 +149,17 @@ fun RoutineListScreen(
                                     onClick = { onNavigateToEdit(routine.id) },
                                     onToggleEnabled = { viewModel.toggleEnabled(routine) },
                                     modifier = Modifier
+                                        .alpha(if (draggedRoutine?.id == routine.id) 0f else 1f)
                                         .onGloballyPositioned {
                                             cardBounds = it.boundsInRoot()
-                                            dayBounds["${day}_${routine.id}"] = cardBounds
+                                            dayBounds["active_${routine.id}"] = cardBounds
                                         }
                                         .pointerInput(routine.id) {
                                             detectDragGesturesAfterLongPress(
                                                 onDragStart = { start ->
                                                     draggedRoutine = routine
+                                                    draggedCardBounds = cardBounds
+                                                    dragGrabOffset = start
                                                     dragPosition = cardBounds.topLeft + start
                                                 },
                                                 onDrag = { change, amount ->
@@ -167,12 +174,27 @@ fun RoutineListScreen(
                                                     }
                                                 },
                                                 onDragEnd = {
+                                                    val floatingTop = dragPosition.y - dragGrabOffset.y
+                                                    val floatingBottom = floatingTop + draggedCardBounds.height
                                                     val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
-                                                    dayBounds.entries.firstOrNull { (key, bounds) ->
-                                                        bounds.contains(dragPosition) &&
-                                                            ("day_$key" in visibleKeys || "active_${key.substringAfter('_', "")}" in visibleKeys)
-                                                    }
-                                                        ?.key?.substringBefore('_')?.takeIf { it in weekdays }
+                                                    dayBounds.entries.asSequence()
+                                                        .filter { (key, _) -> key in visibleKeys }
+                                                        .mapNotNull { (key, bounds) ->
+                                                            val day = when {
+                                                                key.startsWith("day_") -> key.removePrefix("day_")
+                                                                key.startsWith("active_") -> active.firstOrNull {
+                                                                    it.id == key.removePrefix("active_")
+                                                                }?.day
+                                                                else -> null
+                                                            }
+                                                            val overlap = (minOf(floatingBottom, bounds.bottom) -
+                                                                maxOf(floatingTop, bounds.top)).coerceAtLeast(0f)
+                                                            day?.takeIf { candidate -> weekdays.any { it.equals(candidate, true) } }
+                                                                ?.let { it to overlap }
+                                                        }
+                                                        .filter { it.second > 0f }
+                                                        .maxByOrNull { it.second }
+                                                        ?.first
                                                         ?.let { viewModel.moveToDay(routine.id, it) }
                                                     draggedRoutine = null
                                                 },
@@ -210,13 +232,19 @@ fun RoutineListScreen(
                         }
                     }
                     draggedRoutine?.let { routine ->
-                        Text(
-                            routine.name,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                        RoutineItem(
+                            routine = routine,
+                            onClick = {},
+                            onToggleEnabled = {},
+                            isDragPreview = true,
                             modifier = Modifier
-                                .offset { IntOffset((dragPosition.x - listOrigin.x).toInt(), (dragPosition.y - listOrigin.y).toInt()) }
-                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .offset {
+                                    IntOffset(
+                                        (dragPosition.x - dragGrabOffset.x - listOrigin.x).toInt(),
+                                        (dragPosition.y - dragGrabOffset.y - listOrigin.y).toInt(),
+                                    )
+                                }
+                                .width(with(density) { draggedCardBounds.width.toDp() }),
                         )
                     }
                 }
@@ -231,6 +259,7 @@ private fun RoutineItem(
     onClick: () -> Unit,
     onToggleEnabled: () -> Unit,
     modifier: Modifier = Modifier,
+    isDragPreview: Boolean = false,
 ) {
     val isFixed = routine.id == FIXED_DAILY_ROUTINE_ID
     Card(
@@ -240,6 +269,7 @@ private fun RoutineItem(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDragPreview) 10.dp else 0.dp),
     ) {
         Row(
             modifier = Modifier
