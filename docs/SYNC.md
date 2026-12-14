@@ -76,7 +76,8 @@ guard keeps it from being read as "untouched").
 
 **Second example, same pattern**: `sessionRpe`/`sessionLoad` (session-RPE, Foster method —
 subjective 0-9 "how hard was this session", asked via a mandatory prompt right after the
-session ends — registration is blocked until answered) were added the same way — new
+session ends — registration is blocked until answered; since Phase 213 the prompt shows
+five text faces stored as 2/4/6/8/9, so the value range is unchanged) were added the same way — new
 fields on `WorkoutSession`, still nullable/omitted at the model level (covers abandoned
 sessions and pre-existing history), no sync-layer changes. These exist to give the
 server's tonnage-based ACWR monitoring (external load) a matching internal-load signal to

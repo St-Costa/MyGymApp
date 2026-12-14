@@ -1111,3 +1111,28 @@ class ActiveRoutineViewModel @Inject constructor(
  * silently clamping or dropping the rating.
  */
 internal fun isValidSessionRpe(rpe: Int): Boolean = rpe in 0..9
+
+/**
+ * The five text faces of the session-effort prompt, easiest → hardest, each mapped to
+ * the 0-9 value actually stored in `sessionRpe` (Foster verbal anchors: easy, moderate,
+ * hard, very hard, maximal). The stored scale is unchanged, so `sessionLoad`, the
+ * server's ACWR and every older session stay comparable. Order matters: the prompt draws
+ * them left → right and colours them by index.
+ */
+internal data class SessionEffortLevel(val face: String, val rpe: Int)
+
+internal val SESSION_EFFORT_LEVELS: List<SessionEffortLevel> = listOf(
+    SessionEffortLevel("(^‿^)", 2),
+    SessionEffortLevel("(•_•)", 4),
+    SessionEffortLevel("(°ロ°;)", 6),
+    SessionEffortLevel("(>_<)", 8),
+    SessionEffortLevel("(x_x)", 9),
+)
+
+/**
+ * Index of the face matching a staged rating, or null. A draft restored from before the
+ * five-face prompt (e.g. a 3 from the old 0-9 chips) matches no face, so the prompt shows
+ * nothing selected and asks again instead of submitting a value the user can't see.
+ */
+internal fun sessionEffortIndexOf(rpe: Int?): Int? =
+    SESSION_EFFORT_LEVELS.indexOfFirst { it.rpe == rpe }.takeIf { it >= 0 }

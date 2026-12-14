@@ -1,6 +1,7 @@
 package com.mygymapp.ui.screen.routinelist
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +50,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.PinnableContainer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -113,9 +117,12 @@ fun RoutineListScreen(
             else -> {
                 val listState = rememberLazyListState()
                 val scope = rememberCoroutineScope()
-                val dayBounds = remember { mutableStateMapOf<String, Rect>() }
+                // Header bounds in root coordinates, keyed by the LazyColumn item key.
+                val sectionBounds = remember { mutableStateMapOf<String, Rect>() }
                 var listOrigin by remember { mutableStateOf(Offset.Zero) }
                 var draggedRoutine by remember { mutableStateOf<Routine?>(null) }
+                // Weekday the dragged routine currently previews in; null = its own day.
+                var hoverDay by remember { mutableStateOf<String?>(null) }
                 var dragPosition by remember { mutableStateOf(Offset.Zero) }
                 var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
                 var draggedCardBounds by remember { mutableStateOf(Rect.Zero) }
@@ -123,6 +130,25 @@ fun RoutineListScreen(
                 val active = uiState.routines.filter { it.enabled && it.id != FIXED_DAILY_ROUTINE_ID }
                 val inactive = uiState.routines.filter { !it.enabled && it.id != FIXED_DAILY_ROUTINE_ID }
                 val fixed = uiState.routines.firstOrNull { it.id == FIXED_DAILY_ROUTINE_ID }
+                // Live preview: while dragging, the routine is laid out under the day it hovers.
+                fun dayOf(routine: Routine): String {
+                    val day = if (routine.id == draggedRoutine?.id) hoverDay ?: routine.day else routine.day
+                    return weekdays.firstOrNull { it.equals(day, true) } ?: "Unassigned"
+                }
+                val byDay = active.groupBy { dayOf(it) }
+                val shownDays = weekdays + listOfNotNull("Unassigned".takeIf { byDay.containsKey(it) })
+                val sectionKeys = shownDays.map { "day_$it" } +
+                    listOfNotNull("fixed_daily".takeIf { fixed != null }, "inactive_header".takeIf { inactive.isNotEmpty() })
+                val updateHover by rememberUpdatedState { centerY: Float ->
+                    val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+                    val sections = sectionKeys.map { key ->
+                        DropSection(
+                            day = key.removePrefix("day_").takeIf { key.startsWith("day_") && it in weekdays },
+                            top = sectionBounds[key]?.top?.takeIf { key in visibleKeys },
+                        )
+                    }
+                    hoverDay = dropTargetDay(sections, centerY)
+                }
                 Box(modifier = Modifier.fillMaxSize().padding(padding).onGloballyPositioned { listOrigin = it.boundsInRoot().topLeft }) {
                     LazyColumn(
                         state = listState,
@@ -130,39 +156,75 @@ fun RoutineListScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        (weekdays + "Unassigned").forEach { day ->
-                            if (day == "Unassigned" && active.none { it.day.isBlank() || weekdays.none { weekday -> weekday.equals(it.day, true) } }) return@forEach
+                        shownDays.forEach { day ->
+                            val dayRoutines = byDay[day].orEmpty()
                             item(key = "day_$day") {
-                                Text(
-                                    text = day,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
+                                Column(
                                     modifier = Modifier.fillMaxWidth()
-                                        .onGloballyPositioned { dayBounds["day_$day"] = it.boundsInRoot() }
-                                        .heightIn(min = 24.dp)
-                                        .padding(top = 4.dp),
-                                )
+                                        .onGloballyPositioned { sectionBounds["day_$day"] = it.boundsInRoot() },
+                                ) {
+                                    Text(
+                                        text = day,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .heightIn(min = 24.dp)
+                                            .padding(top = 4.dp),
+                                    )
+                                    if (dayRoutines.isEmpty()) {
+                                        // Empty day: a card-sized slot, so there is room to drop a routine.
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth()
+                                                .heightIn(min = 56.dp)
+                                                .border(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.shapes.medium,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Rest",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            items(active.filter { if (day == "Unassigned") weekdays.none { weekday -> weekday.equals(it.day, true) } else it.day.equals(day, true) }, key = { "active_${it.id}" }) { routine ->
+                            items(dayRoutines, key = { "active_${it.id}" }) { routine ->
                                 var cardBounds by remember { mutableStateOf(Rect.Zero) }
                                 var handleBounds by remember { mutableStateOf(Rect.Zero) }
+                                // Keeps the item composed if the preview moves it out of view, so the
+                                // drag gesture running on its handle is not cancelled.
+                                val pinnable = LocalPinnableContainer.current
+                                var pinHandle by remember { mutableStateOf<PinnableContainer.PinnedHandle?>(null) }
+                                fun endDrag(commit: Boolean) {
+                                    val target = hoverDay
+                                    if (commit && target != null) viewModel.moveToDay(routine.id, target)
+                                    draggedRoutine = null
+                                    hoverDay = null
+                                    pinHandle?.release()
+                                    pinHandle = null
+                                }
                                 RoutineItem(
                                     routine = routine,
                                     onClick = { onNavigateToEdit(routine.id) },
                                     onToggleEnabled = { viewModel.toggleEnabled(routine) },
+                                    showDay = false,
                                     modifier = Modifier
+                                        .animateItem()
                                         .alpha(if (draggedRoutine?.id == routine.id) 0f else 1f)
-                                        .onGloballyPositioned {
-                                            cardBounds = it.boundsInRoot()
-                                            dayBounds["active_${routine.id}"] = cardBounds
-                                        },
+                                        .onGloballyPositioned { cardBounds = it.boundsInRoot() },
                                     dragHandleModifier = Modifier
                                         .onGloballyPositioned { handleBounds = it.boundsInRoot() }
                                         .pointerInput(routine.id) {
                                             detectDragGestures(
                                                 onDragStart = { start ->
+                                                    pinHandle = pinnable?.pin()
                                                     draggedRoutine = routine
+                                                    hoverDay = null
                                                     draggedCardBounds = cardBounds
                                                     dragGrabOffset = handleBounds.topLeft - cardBounds.topLeft + start
                                                     dragPosition = handleBounds.topLeft + start
@@ -170,6 +232,7 @@ fun RoutineListScreen(
                                                 onDrag = { change, amount ->
                                                     change.consume()
                                                     dragPosition += amount
+                                                    updateHover(dragPosition.y - dragGrabOffset.y + draggedCardBounds.height / 2f)
                                                     val viewport = listState.layoutInfo.viewportSize.height.toFloat()
                                                     val localY = dragPosition.y - listOrigin.y
                                                     if (localY > viewport - 80.dp.toPx()) {
@@ -178,32 +241,8 @@ fun RoutineListScreen(
                                                         scope.launch { listState.scrollBy(-24.dp.toPx()) }
                                                     }
                                                 },
-                                                onDragEnd = {
-                                                    val floatingTop = dragPosition.y - dragGrabOffset.y
-                                                    val floatingBottom = floatingTop + draggedCardBounds.height
-                                                    val visibleKeys = listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
-                                                    dayBounds.entries.asSequence()
-                                                        .filter { (key, _) -> key in visibleKeys }
-                                                        .mapNotNull { (key, bounds) ->
-                                                            val day = when {
-                                                                key.startsWith("day_") -> key.removePrefix("day_")
-                                                                key.startsWith("active_") -> active.firstOrNull {
-                                                                    it.id == key.removePrefix("active_")
-                                                                }?.day
-                                                                else -> null
-                                                            }
-                                                            val overlap = (minOf(floatingBottom, bounds.bottom) -
-                                                                maxOf(floatingTop, bounds.top)).coerceAtLeast(0f)
-                                                            day?.takeIf { candidate -> weekdays.any { it.equals(candidate, true) } }
-                                                                ?.let { it to overlap }
-                                                        }
-                                                        .filter { it.second > 0f }
-                                                        .maxByOrNull { it.second }
-                                                        ?.first
-                                                        ?.let { viewModel.moveToDay(routine.id, it) }
-                                                    draggedRoutine = null
-                                                },
-                                                onDragCancel = { draggedRoutine = null },
+                                                onDragEnd = { endDrag(commit = true) },
+                                                onDragCancel = { endDrag(commit = false) },
                                             )
                                         },
                                 )
@@ -215,6 +254,7 @@ fun RoutineListScreen(
                                     routine = fixed,
                                     onClick = { onNavigateToEdit(fixed.id) },
                                     onToggleEnabled = {},
+                                    modifier = Modifier.onGloballyPositioned { sectionBounds["fixed_daily"] = it.boundsInRoot() },
                                 )
                             }
                         }
@@ -224,7 +264,9 @@ fun RoutineListScreen(
                                     "Routine non attive",
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
+                                    modifier = Modifier
+                                        .onGloballyPositioned { sectionBounds["inactive_header"] = it.boundsInRoot() }
+                                        .padding(top = 20.dp, bottom = 4.dp),
                                 )
                             }
                             items(inactive, key = { "inactive_${it.id}" }) { routine ->
@@ -241,6 +283,7 @@ fun RoutineListScreen(
                             routine = routine,
                             onClick = {},
                             onToggleEnabled = {},
+                            showDay = false,
                             dragHandleModifier = Modifier,
                             isDragPreview = true,
                             modifier = Modifier
@@ -267,6 +310,8 @@ private fun RoutineItem(
     modifier: Modifier = Modifier,
     dragHandleModifier: Modifier? = null,
     isDragPreview: Boolean = false,
+    // Off under a weekday header: the day is already written above the card.
+    showDay: Boolean = true,
 ) {
     val isFixed = routine.id == FIXED_DAILY_ROUTINE_ID
     Card(
@@ -281,16 +326,21 @@ private fun RoutineItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = if (dragHandleModifier != null) 0.dp else 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (dragHandleModifier != null) {
+                // 56dp wide so the name keeps its position; the icon sits near the card's left edge.
                 Box(
-                    modifier = Modifier.size(40.dp).then(dragHandleModifier),
-                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(width = 56.dp, height = 48.dp).then(dragHandleModifier),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Icon(Icons.Default.Menu, contentDescription = "Drag routine to another day")
+                    Icon(
+                        Icons.Default.Menu,
+                        contentDescription = "Drag routine to another day",
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -306,7 +356,7 @@ private fun RoutineItem(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     )
-                } else if (routine.day.isNotBlank()) {
+                } else if (showDay && routine.day.isNotBlank()) {
                     Text(
                         text = routine.day.replaceFirstChar { it.uppercase() },
                         style = MaterialTheme.typography.bodyMedium,

@@ -1,6 +1,8 @@
 package com.mygymapp.ui.screen.activeroutine
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,5 +19,23 @@ class SessionRpeTest {
         assertFalse(isValidSessionRpe(10))
         assertFalse(isValidSessionRpe(Int.MIN_VALUE))
         assertFalse(isValidSessionRpe(Int.MAX_VALUE))
+    }
+
+    @Test
+    fun `effort faces map to increasing valid ratings on the stored 0-9 scale`() {
+        val rpes = SESSION_EFFORT_LEVELS.map { it.rpe }
+        assertEquals(listOf(2, 4, 6, 8, 9), rpes)
+        rpes.forEach { assertTrue("rpe=$it", isValidSessionRpe(it)) }
+        assertEquals(5, SESSION_EFFORT_LEVELS.map { it.face }.toSet().size)
+    }
+
+    @Test
+    fun `staged rating selects its face, legacy or missing ratings select none`() {
+        SESSION_EFFORT_LEVELS.forEachIndexed { i, level ->
+            assertEquals(i, sessionEffortIndexOf(level.rpe))
+        }
+        assertNull(sessionEffortIndexOf(null))
+        assertNull(sessionEffortIndexOf(3)) // old 0-9 chip draft
+        assertNull(sessionEffortIndexOf(0))
     }
 }

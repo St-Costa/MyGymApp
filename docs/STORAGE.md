@@ -223,6 +223,8 @@ restingHr: 58
 hrr60s: 28
 # Session-RPE (Foster method): subjective 0-9 effort rating, asked right after the session
 # ends via a mandatory (non-skippable) prompt — registration is blocked until answered.
+# Since Phase 213 the prompt offers five text faces stored as 2, 4, 6, 8, 9; older
+# sessions may hold any 0-9 value.
 # Omitted only for sessions saved before this field existed, or abandoned sessions that
 # never reach registration. sessionLoad = sessionRpe × duration in minutes
 # (startedAt→completedAt), computed whenever a valid duration exists.

@@ -55,8 +55,14 @@ class RoutineListViewModel @Inject constructor(
     fun moveToDay(routineId: String, day: String) {
         val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return
         if (!routine.enabled || routine.id == FIXED_DAILY_ROUTINE_ID || routine.day.equals(day, true)) return
+        // Optimistic: the list already shows the routine under the new day when the drag ends,
+        // so update the state before the write instead of letting it bounce back meanwhile.
+        val moved = routine.copy(day = day.lowercase())
+        _uiState.value = _uiState.value.copy(
+            routines = _uiState.value.routines.map { if (it.id == routineId) moved else it }
+        )
         viewModelScope.launch {
-            val updated = routineRepository.save(routine.copy(day = day.lowercase()))
+            val updated = routineRepository.save(moved)
             _uiState.value = _uiState.value.copy(
                 routines = _uiState.value.routines.map { if (it.id == routineId) updated else it }
             )

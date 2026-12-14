@@ -49,6 +49,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
 import com.mygymapp.ui.theme.JetBrainsMono
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mygymapp.data.model.ExerciseType
@@ -353,10 +357,15 @@ fun ActiveRoutineScreen(
 }
 
 /**
- * Mandatory session-RPE prompt (Foster method, 0-9 "how hard was this session"), shown
- * right after "Registra" is tapped. Not dismissible/skippable — a rating is
- * required before the session can be registered. See docs/SYNC.md — internal-load signal
- * that complements tonnage server-side.
+ * Mandatory session-effort prompt ("how hard was this session"), shown right after
+ * "Registra" is tapped. Not dismissible/skippable — a rating is required before the
+ * session can be registered. See docs/SYNC.md — internal-load signal that complements
+ * tonnage server-side.
+ *
+ * Five text faces on one row, no words — same idea as the sleep selector, different
+ * colour logic: here colour is *intensity* (cool → hot), not good → bad, since a hard
+ * session isn't a bad one. Colour only shows on the selected face; each face stores the
+ * Foster 0-9 value from [SESSION_EFFORT_LEVELS].
  */
 @Composable
 private fun SessionRpeDialog(
@@ -364,39 +373,70 @@ private fun SessionRpeDialog(
     onSelect: (Int) -> Unit,
     onSubmit: (Int) -> Boolean,
 ) {
+    val selectedIndex = sessionEffortIndexOf(selected)
+    val idleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    // Easiest → hardest: cool blue, green, amber, orange, red.
+    val effortColors = listOf(
+        Color(0xFF4FC3F7),
+        com.mygymapp.ui.theme.SignalGreen,
+        com.mygymapp.ui.theme.SignalAmber,
+        SignalOrange,
+        com.mygymapp.ui.theme.SignalRed,
+    )
     androidx.compose.material3.AlertDialog(
         onDismissRequest = {}, // mandatory — no dismiss via outside tap or back press
         title = { Text("How hard was this session?") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "From 0 (no effort) to 9 (maximal)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                )
-                // Two rows of 5 so each chip stays tappable at normal phone widths.
-                for (row in 0..1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (col in 0..4) {
-                            val value = row * 5 + col
-                            FilterChip(
-                                selected = selected == value,
-                                onClick = { onSelect(value) },
-                                label = { Text(value.toString()) },
-                                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SESSION_EFFORT_LEVELS.forEachIndexed { index, level ->
+                    val isSelected = index == selectedIndex
+                    val color = if (isSelected) effortColors[index] else idleColor
+                    val shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(shape)
+                            .then(
+                                if (isSelected) {
+                                    Modifier
+                                        .background(color.copy(alpha = 0.15f))
+                                        .border(BorderStroke(1.5.dp, color), shape)
+                                } else {
+                                    Modifier
+                                },
                             )
-                        }
+                            .selectable(
+                                selected = isSelected,
+                                role = androidx.compose.ui.semantics.Role.RadioButton,
+                                onClick = { onSelect(level.rpe) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            level.face,
+                            color = color,
+                            fontFamily = JetBrainsMono,
+                            fontWeight = if (isSelected) {
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                            } else {
+                                androidx.compose.ui.text.font.FontWeight.Normal
+                            },
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
         },
         confirmButton = {
             androidx.compose.material3.TextButton(
-                enabled = selected != null,
-                onClick = { selected?.let { onSubmit(it) } },
+                enabled = selectedIndex != null,
+                onClick = { selected?.takeIf { selectedIndex != null }?.let { onSubmit(it) } },
             ) {
                 Text(
                     "OK",
