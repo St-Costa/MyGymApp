@@ -12,6 +12,7 @@ class RestorePathPolicyTest {
         assertTrue(RestorePathPolicy.isAllowedRestorePath("exercises/_settings.md"))
         assertTrue(RestorePathPolicy.isAllowedRestorePath("routines/pull-rt-71284f58.md"))
         assertTrue(RestorePathPolicy.isAllowedRestorePath("history/2026/10/2026-10-10_rt-abc12345_deadbeef.md"))
+        assertTrue(RestorePathPolicy.isAllowedRestorePath("history/_absences.yaml"))
         assertTrue(RestorePathPolicy.isAllowedRestorePath("readiness/abc12345.md"))
         assertTrue(RestorePathPolicy.isAllowedRestorePath("scale/2026/10/2026-10-10.md"))
         assertTrue(RestorePathPolicy.isAllowedRestorePath("ecg/deadbeef.ecg"))

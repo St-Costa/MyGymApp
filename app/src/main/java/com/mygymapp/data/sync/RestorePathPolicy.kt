@@ -35,12 +35,13 @@ object RestorePathPolicy {
         if (lower.startsWith("deleted/") || lower.contains("/deleted/")) return false
         if (lower.contains("/_idx/") || lower.contains("/_stats/")) return false
         if (lower == "history/_gitgraph.yaml" || lower.endsWith("/_gitgraph.yaml")) return false
-        if (lower.startsWith("history/_")) return false
+        if (lower.startsWith("history/_") && lower != "history/_absences.yaml") return false
         // Hidden files except the well-known profile `_settings.md`.
         val base = relPath.substringAfterLast('/')
         if (base.startsWith(".") && base != ".nomedia") return false
 
-        return historySession.matches(relPath) ||
+        return lower == "history/_absences.yaml" ||
+            historySession.matches(relPath) ||
             readiness.matches(relPath) ||
             scale.matches(relPath) ||
             exercise.matches(relPath) ||

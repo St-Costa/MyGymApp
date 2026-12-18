@@ -1,5 +1,6 @@
 package com.mygymapp.ui.screen.main
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mygymapp.data.model.Exercise
@@ -16,6 +17,10 @@ import com.mygymapp.data.repository.RoutineRepository
 import com.mygymapp.data.repository.WorkoutRepository
 import com.mygymapp.data.repository.AbsenceRepository
 import com.mygymapp.data.polar.ReadinessRepository
+import com.mygymapp.data.sync.RepoLedgerRepository
+import com.mygymapp.data.sync.RepoSyncWorker
+import com.mygymapp.data.sync.SyncConfigRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.mygymapp.data.sync.EcgSyncLedgerRepository
 import com.mygymapp.data.util.AppLogger
 import com.mygymapp.ui.components.DayStatus
@@ -75,6 +80,9 @@ class MainViewModel @Inject constructor(
     private val workoutRepository: WorkoutRepository,
     private val absenceRepository: AbsenceRepository,
     private val readinessRepository: ReadinessRepository,
+    private val repoLedgerRepository: RepoLedgerRepository,
+    private val syncConfigRepository: SyncConfigRepository,
+    @ApplicationContext private val appContext: Context,
     private val exerciseRepository: ExerciseRepository,
     private val routineRepository: RoutineRepository,
     private val dataChangedSignal: DataChangedSignal,
@@ -139,7 +147,11 @@ class MainViewModel @Inject constructor(
             if (day.isAfter(LocalDate.now())) return@launch
             absenceRepository.save(day, reason)
             if (reason == AbsenceReason.TOO_TIRED) {
-                readinessRepository.saveSleepQuality(value = 1, date = day)
+                val sleepFile = readinessRepository.saveSleepQuality(value = 1, date = day)
+                repoLedgerRepository.requeueIfChanged("exercises/_sleep.md", sleepFile.readBytes())
+            }
+            if (syncConfigRepository.isEnabled() && syncConfigRepository.isConfigured()) {
+                RepoSyncWorker.Scheduler.runExpedited(appContext)
             }
             homeStateLoader.refresh(force = true)
         }
