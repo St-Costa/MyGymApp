@@ -7,6 +7,8 @@ val Background = Color(0xFF121212)
 val Surface = Color(0xFF1E1E1E)
 val SurfaceVariant = Color(0xFF2C2C2C)
 val Primary = Color(0xFFBB86FC)
+/** Brighter primary accent used by the small absence glyphs on dark surfaces. */
+val AbsenceSymbolPurple = Color(0xFFD2A8FF)
 val PrimaryVariant = Color(0xFF9C64E0)
 val Secondary = Color(0xFF03DAC6)
 val OnBackground = Color(0xFFE1E1E1)

@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.FitnessCenter
@@ -24,7 +26,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -32,6 +36,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -39,10 +46,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mygymapp.ui.components.GitgraphView
+import com.mygymapp.ui.components.AbsenceSymbol
+import com.mygymapp.ui.theme.AbsenceSymbolPurple
+import com.mygymapp.ui.components.RoutineChoice
 import com.mygymapp.ui.components.rememberHapticTick
+import com.mygymapp.data.model.AbsenceReason
 
 @Composable
 fun MainScreen(
@@ -56,6 +68,8 @@ fun MainScreen(
     permissionsViewModel: PermissionsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var absenceDate by remember { mutableStateOf<String?>(null) }
+    var routineChoices by remember { mutableStateOf<List<RoutineChoice>?>(null) }
     // Shrinks the 2x2 home-tile block (not each tile individually — that would space the
     // pairs apart instead of shrinking them, since each tile centers within its own half).
     val menuTileScale = 0.92f
@@ -100,7 +114,8 @@ fun MainScreen(
                 todayRoutineName = uiState.todayRoutineName,
                 todaySessionId = uiState.todaySessionId,
                 todaySessionDate = uiState.todaySessionDate,
-                onScheduleCellClick = { routineId -> onNavigateToRoutine(routineId) },
+                onScheduleCellClick = { options -> routineChoices = options },
+                onAbsenceLongPress = { date -> absenceDate = date },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -149,7 +164,108 @@ fun MainScreen(
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+
+    absenceDate?.let { date ->
+        AbsenceReasonDialog(
+            onDismiss = { absenceDate = null },
+            onReason = { reason ->
+                absenceDate = null
+                viewModel.saveAbsence(date, reason)
+            },
+        )
+    }
+    routineChoices?.let { choices ->
+        RoutineCatchUpDialog(
+            choices = choices,
+            onDismiss = { routineChoices = null },
+            onSelect = { routineId ->
+                routineChoices = null
+                onNavigateToRoutine(routineId)
+            },
+        )
+    }
 }
+
+@Composable
+private fun AbsenceReasonDialog(
+    onDismiss: () -> Unit,
+    onReason: (AbsenceReason) -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+    ) {
+        androidx.compose.material3.Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = "Skipped because…",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AbsenceReason.entries.forEach { reason ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(64.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable { onReason(reason) },
+                            ) {
+                            AbsenceSymbol(
+                                reason = reason,
+                                color = AbsenceSymbolPurple,
+                                size = 40.dp,
+                            )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineCatchUpDialog(
+    choices: List<RoutineChoice>,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Which routine do you want to do?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                choices.forEach { choice ->
+                    androidx.compose.material3.Surface(
+                        onClick = { onSelect(choice.routineId) },
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            text = choice.routineName,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 
 @Composable
 private fun MainMenuTile(

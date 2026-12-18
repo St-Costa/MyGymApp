@@ -5,9 +5,11 @@ import com.mygymapp.data.model.Routine
 import com.mygymapp.data.model.WorkoutSession
 import com.mygymapp.data.parser.GitgraphHistoryCalculator
 import com.mygymapp.data.repository.RoutineRepository
+import com.mygymapp.data.repository.AbsenceRepository
 import com.mygymapp.data.repository.WorkoutRepository
 import com.mygymapp.ui.components.DayStatus
 import com.mygymapp.ui.components.ScheduleCell
+import com.mygymapp.ui.components.RoutineChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +39,7 @@ import javax.inject.Singleton
 class HomeStateLoader @Inject constructor(
     private val workoutRepository: WorkoutRepository,
     private val routineRepository: RoutineRepository,
+    private val absenceRepository: AbsenceRepository,
     private val powerliftingScheduleRepository: com.mygymapp.data.PowerliftingScheduleRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -108,6 +111,7 @@ class HomeStateLoader @Inject constructor(
         //    current-week session outcomes fill in on the phase-2 emit a moment later.
         val history = workoutRepository.getGitgraphHistory(today)
         val allRoutines = routineRepository.getAll()
+        val absences = absenceRepository.getForWeek(currentWeekMonday)
 
         val days = history.days.map { it.status.toUiStatus() }
         val gitgraphTonnageChanges = history.days.map { it.tonnageChangePct }
@@ -123,8 +127,10 @@ class HomeStateLoader @Inject constructor(
         fun scheduleScaffold() = dowKeys.indices.map { col ->
             val routines = routinesForColumn(allRoutines, col)
             ScheduleCell(
+                date = currentWeekMonday.plusDays(col.toLong()).toString(),
                 routineNames = routines.map { it.name },
                 openRoutineId = routines.firstOrNull()?.id,
+                absenceReason = absences[currentWeekMonday.plusDays(col.toLong())],
             )
         }
 
@@ -186,9 +192,20 @@ class HomeStateLoader @Inject constructor(
             val sessionCell = session?.let {
                 GitgraphHistoryCalculator.dayCell(it, currentWeekSessionsByRoutine)
             }
+            val completedRoutineIds = currentWeekSessions
+                .filter { it.completedAt.isNotBlank() }
+                .map { it.routineId }
+                .toSet()
             ScheduleCell(
+                date = currentWeekMonday.plusDays(col.toLong()).toString(),
                 routineNames = routines.map { it.name },
                 openRoutineId = toOpen?.id,
+                routineOptions = if (col <= todayDow - 1) {
+                    routineOptionsForColumn(col, allRoutines, completedRoutineIds)
+                } else {
+                    emptyList()
+                },
+                absenceReason = absences[currentWeekMonday.plusDays(col.toLong())],
                 sessionStatus = sessionCell?.status?.toUiStatus() ?: DayStatus.NONE,
                 sessionTonnageChange = sessionCell?.tonnageChangePct,
                 sessionStretchMinutes = sessionCell?.stretchMinutes,
@@ -277,3 +294,18 @@ internal fun openRoutineForColumn(
     completedTodayRoutineIds: Set<String>,
 ): Routine? =
     routines.firstOrNull { it.id !in completedTodayRoutineIds } ?: routines.firstOrNull()
+
+/** Choices shown for a day: that day's unfinished routines first, then earlier missed days. */
+internal fun routineOptionsForColumn(
+    clickedColumn: Int,
+    allRoutines: List<Routine>,
+    completedRoutineIds: Set<String>,
+): List<RoutineChoice> {
+    val dayNames = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    return (clickedColumn downTo 0).flatMap { dayIndex ->
+        allRoutines
+            .filter { it.enabled && it.day.equals(dayNames[dayIndex], ignoreCase = true) }
+            .filter { it.id !in completedRoutineIds }
+            .map { RoutineChoice(it.id, it.name, dayIndex) }
+    }.distinctBy { it.routineId }
+}

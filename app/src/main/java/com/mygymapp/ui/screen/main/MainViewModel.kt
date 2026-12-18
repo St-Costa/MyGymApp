@@ -9,10 +9,13 @@ import com.mygymapp.data.model.Routine
 import com.mygymapp.data.model.RoutineExercise
 import com.mygymapp.data.model.WorkoutExercise
 import com.mygymapp.data.model.WorkoutSession
+import com.mygymapp.data.model.AbsenceReason
 import com.mygymapp.data.DataChangedSignal
 import com.mygymapp.data.repository.ExerciseRepository
 import com.mygymapp.data.repository.RoutineRepository
 import com.mygymapp.data.repository.WorkoutRepository
+import com.mygymapp.data.repository.AbsenceRepository
+import com.mygymapp.data.polar.ReadinessRepository
 import com.mygymapp.data.sync.EcgSyncLedgerRepository
 import com.mygymapp.data.util.AppLogger
 import com.mygymapp.ui.components.DayStatus
@@ -70,6 +73,8 @@ data class MainUiState(
 @HiltViewModel
 class MainViewModel @Inject constructor(
     private val workoutRepository: WorkoutRepository,
+    private val absenceRepository: AbsenceRepository,
+    private val readinessRepository: ReadinessRepository,
     private val exerciseRepository: ExerciseRepository,
     private val routineRepository: RoutineRepository,
     private val dataChangedSignal: DataChangedSignal,
@@ -126,6 +131,19 @@ class MainViewModel @Inject constructor(
 
     /** Called from MainScreen on (re)entry — a resume should reflect a just-finished workout. */
     fun loadGitgraph() = homeStateLoader.refresh()
+
+    /** Records a current-week missed day; tiredness also gets the lowest sleep score. */
+    fun saveAbsence(date: String, reason: AbsenceReason) {
+        viewModelScope.launch {
+            val day = runCatching { LocalDate.parse(date) }.getOrNull() ?: return@launch
+            if (day.isAfter(LocalDate.now())) return@launch
+            absenceRepository.save(day, reason)
+            if (reason == AbsenceReason.TOO_TIRED) {
+                readinessRepository.saveSleepQuality(value = 1, date = day)
+            }
+            homeStateLoader.refresh(force = true)
+        }
+    }
 
 
     // ─── Debug seed ───────────────────────────────────────────────────────────

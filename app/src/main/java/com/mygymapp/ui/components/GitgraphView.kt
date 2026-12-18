@@ -3,6 +3,7 @@ package com.mygymapp.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,8 +39,12 @@ import androidx.compose.ui.unit.sp
 import com.mygymapp.ui.theme.GitgraphEmpty
 import com.mygymapp.ui.theme.JetBrainsMono
 import com.mygymapp.ui.theme.Primary
+import com.mygymapp.ui.theme.AbsenceSymbolPurple
 import com.mygymapp.ui.theme.GitgraphGreen
 import com.mygymapp.ui.theme.GitgraphRed
+import com.mygymapp.ui.theme.OnPrimary
+import com.mygymapp.ui.theme.Primary
+import com.mygymapp.data.model.AbsenceReason
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -64,6 +69,7 @@ enum class DayStatus {
 // The today cell is the exception: it's driven by GitgraphView's dedicated today* params,
 // so MainViewModel leaves its session* fields empty (sessionStatus == NONE).
 data class ScheduleCell(
+    val date: String? = null,
     val routineNames: List<String> = emptyList(),
     val openRoutineId: String? = null,
     val sessionStatus: DayStatus = DayStatus.NONE,
@@ -73,6 +79,14 @@ data class ScheduleCell(
     val sessionRoutineName: String? = null,
     val sessionId: String? = null,
     val sessionDate: String? = null,
+    val absenceReason: AbsenceReason? = null,
+    val routineOptions: List<RoutineChoice> = emptyList(),
+)
+
+data class RoutineChoice(
+    val routineId: String,
+    val routineName: String,
+    val scheduledDayIndex: Int,
 )
 
 @Composable
@@ -109,7 +123,8 @@ fun GitgraphView(
     todaySessionId: String? = null,
     todaySessionDate: String? = null,
     // Called when the user taps a schedule-row cell that has a routine to open; col = 0..6
-    onScheduleCellClick: ((routineId: String) -> Unit)? = null,
+    onScheduleCellClick: ((options: List<RoutineChoice>) -> Unit)? = null,
+    onAbsenceLongPress: ((date: String) -> Unit)? = null,
 ) {
     val spacing = 6.dp
     val horizontalPadding = 0.dp
@@ -245,6 +260,19 @@ fun GitgraphView(
                                     { onCellClick(cell.sessionId, cell.sessionDate) }
                                 } else null,
                             )
+                        } else if (cell.absenceReason != null) {
+                            AbsenceCellView(
+                                cellSize = cellSize,
+                                shape = shape,
+                                reason = cell.absenceReason,
+                                isToday = isToday,
+                                onClick = if (cell.routineOptions.isNotEmpty() && onScheduleCellClick != null) {
+                                    { onScheduleCellClick(cell.routineOptions) }
+                                } else null,
+                                onLongPress = if (cell.date != null && isTodayOrPast(isToday, col, todayDowIndex)) {
+                                    { onAbsenceLongPress?.invoke(cell.date) }
+                                } else null,
+                            )
                         } else {
                             ScheduleCellView(
                                 cellSize = cellSize,
@@ -255,8 +283,11 @@ fun GitgraphView(
                                 // Same smart-cast shape as the session cell above: no `!!`
                                 // (a recomposition racing the callback to null used to be
                                 // a crash here).
-                                onClick = if (cell.openRoutineId != null && onScheduleCellClick != null) {
-                                    { onScheduleCellClick(cell.openRoutineId) }
+                                onClick = if (cell.routineOptions.isNotEmpty() && onScheduleCellClick != null) {
+                                    { onScheduleCellClick(cell.routineOptions) }
+                                } else null,
+                                onLongPress = if (cell.date != null && isTodayOrPast(isToday, col, todayDowIndex)) {
+                                    { onAbsenceLongPress?.invoke(cell.date) }
                                 } else null,
                             )
                         }
@@ -369,6 +400,7 @@ private fun ScheduleCellView(
     cell: ScheduleCell,
     isToday: Boolean,
     onClick: (() -> Unit)?,
+    onLongPress: (() -> Unit)?,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -380,7 +412,7 @@ private fun ScheduleCellView(
                 .clip(shape)
                 .background(GitgraphEmpty)
                 .then(if (isToday) Modifier.border(2.dp, Color.White, shape) else Modifier)
-                .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+                .then(cellGestureModifier(onClick, onLongPress)),
         )
         cell.routineNames.forEach { name ->
             AutoShrinkText(
@@ -393,6 +425,45 @@ private fun ScheduleCellView(
         }
     }
 }
+
+@Composable
+private fun AbsenceCellView(
+    cellSize: Dp,
+    shape: RoundedCornerShape,
+    reason: AbsenceReason,
+    isToday: Boolean,
+    onClick: (() -> Unit)?,
+    onLongPress: (() -> Unit)?,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(cellSize)
+            .clip(shape)
+            .background(GitgraphEmpty)
+            .then(if (isToday) Modifier.border(2.dp, Color.White, shape) else Modifier)
+            .then(cellGestureModifier(onClick, onLongPress)),
+    ) {
+        AbsenceSymbol(
+            reason = reason,
+            color = AbsenceSymbolPurple,
+            size = cellSize * 0.76f,
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun cellGestureModifier(onClick: (() -> Unit)?, onLongPress: (() -> Unit)?): Modifier =
+    if (onClick != null || onLongPress != null) {
+        Modifier.combinedClickable(
+            onClick = { onClick?.invoke() },
+            onLongClick = { onLongPress?.invoke() },
+        )
+    } else Modifier
+
+private fun isTodayOrPast(isToday: Boolean, col: Int, todayDowIndex: Int): Boolean =
+    isToday || col < todayDowIndex
+
 
 /**
  * Text that shrinks from [maxFontSizeSp] until it fits the available width, down to [minFontSizeSp].
