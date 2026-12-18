@@ -1124,7 +1124,7 @@ internal data class SessionEffortLevel(val face: String, val rpe: Int)
 internal val SESSION_EFFORT_LEVELS: List<SessionEffortLevel> = listOf(
     SessionEffortLevel("(^‿^)", 2),
     SessionEffortLevel("(•_•)", 4),
-    SessionEffortLevel("(°ロ°;)", 6),
+    SessionEffortLevel("(°ロ°)", 6),
     SessionEffortLevel("(>_<)", 8),
     SessionEffortLevel("(x_x)", 9),
 )

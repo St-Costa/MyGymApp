@@ -50,8 +50,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.selection.selectable
 import com.mygymapp.ui.theme.JetBrainsMono
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -375,13 +375,14 @@ private fun SessionRpeDialog(
 ) {
     val selectedIndex = sessionEffortIndexOf(selected)
     val idleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-    // Easiest → hardest: cool blue, green, amber, orange, red.
+    // Easiest → hardest, five clearly separate hues: blue, green, yellow, red, magenta.
+    // (Amber next to orange read as the same colour on the phone.)
     val effortColors = listOf(
         Color(0xFF4FC3F7),
         com.mygymapp.ui.theme.SignalGreen,
-        com.mygymapp.ui.theme.SignalAmber,
-        SignalOrange,
+        Color(0xFFFFEB3B),
         com.mygymapp.ui.theme.SignalRed,
+        Color(0xFFE040FB),
     )
     androidx.compose.material3.AlertDialog(
         onDismissRequest = {}, // mandatory — no dismiss via outside tap or back press
@@ -389,35 +390,47 @@ private fun SessionRpeDialog(
         text = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 SESSION_EFFORT_LEVELS.forEachIndexed { index, level ->
                     val isSelected = index == selectedIndex
                     val color = if (isSelected) effortColors[index] else idleColor
-                    val shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+                    // Like the sleep faces: no box, the chosen face itself lights up —
+                    // coloured, bold, a bit larger and with a soft glow of its colour.
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .clip(shape)
-                            .then(
-                                if (isSelected) {
-                                    Modifier
-                                        .background(color.copy(alpha = 0.15f))
-                                        .border(BorderStroke(1.5.dp, color), shape)
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .height(52.dp)
                             .selectable(
                                 selected = isSelected,
                                 role = androidx.compose.ui.semantics.Role.RadioButton,
+                                indication = null,
+                                interactionSource = remember {
+                                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                                },
                                 onClick = { onSelect(level.rpe) },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             level.face,
+                            modifier = Modifier
+                                .wrapContentWidth(unbounded = true)
+                                .graphicsLayer {
+                                    val s = if (isSelected) 1.2f else 1f
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                shadow = if (isSelected) {
+                                    androidx.compose.ui.graphics.Shadow(
+                                        color = color.copy(alpha = 0.9f),
+                                        blurRadius = 18f,
+                                    )
+                                } else {
+                                    null
+                                },
+                            ),
                             color = color,
                             fontFamily = JetBrainsMono,
                             fontWeight = if (isSelected) {
@@ -425,7 +438,9 @@ private fun SessionRpeDialog(
                             } else {
                                 androidx.compose.ui.text.font.FontWeight.Normal
                             },
-                            fontSize = 12.sp,
+                            // ロ comes from a fallback font and renders smaller than the
+                            // mono glyphs around it, so that face gets a size bump.
+                            fontSize = if (level.face.contains('ロ')) 17.sp else 15.sp,
                             maxLines = 1,
                             softWrap = false,
                         )

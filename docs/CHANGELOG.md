@@ -2,13 +2,17 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Fix — Backup di fine sessione: l'ultima sessione risultava sempre non inviata
+
+Il controllo backup del riepilogo partiva all'apertura della schermata, in parallelo all'upload della sessione fatto da `SyncWorker`, e leggeva il manifest del server prima che la sessione arrivasse: il box segnava sempre "N-1/N sessioni allineate" con la sessione appena finita fra le diverse (log del 15 e 16/12: sessione `stored` e verifica nello stesso secondo; il manifest letto dopo conteneva tutte le 55 sessioni con hash identico). Ora `SessionProgressViewModel` aspetta, fino a 60 s, che la riga del ledger di quella sessione sia `SENT` o `FAILED` prima di avviare `BackupVerifier`. Aggiunto test su `SessionSyncStatus.isSettled`.
+
 ## Phase 214 — Routine: anteprima del trascinamento e giorni vuoti
 
 Nella lista routine la maniglia è vicina al bordo sinistro della scheda, mentre il nome resta nella stessa posizione; le schede sotto un giorno non ripetono il giorno (resta solo per le routine non attive, che non hanno intestazione). Durante il trascinamento la scheda si sposta subito nel giorno sotto il dito e le altre scorrono per farle posto; la destinazione è la sezione che contiene il centro della scheda (dall'intestazione del giorno a quella successiva), calcolata da `dropTargetDay` con test dedicati. L'elemento trascinato resta fissato con `LocalPinnableContainer` così il gesto non si interrompe se l'anteprima lo porta fuori schermo, e `moveToDay` aggiorna lo stato prima della scrittura per evitare il rimbalzo al rilascio. I giorni vuoti mostrano uno spazio "Rest" alto quanto una scheda in cui rilasciare una routine.
 
 ## Phase 213 — Difficoltà sessione con text faces
 
-Il prompt obbligatorio "How hard was this session?" non mostra più dieci chip da 0 a 9 ma cinque text faces su una riga, senza parole: `(^‿^)` `(•_•)` `(°ロ°;)` `(>_<)` `(x_x)`. Come per il sonno il colore compare solo sulla faccia scelta, ma segue l'intensità (azzurro, verde, ambra, arancio, rosso) invece di bene/male. Ogni faccia salva un valore della scala di Foster esistente (2, 4, 6, 8, 9), quindi `sessionRpe`, `sessionLoad`, server e storico restano invariati; una bozza ripristinata con un vecchio valore senza faccia corrispondente non risulta selezionata e va scelta di nuovo. Aggiunti test sulla mappatura.
+Il prompt obbligatorio "How hard was this session?" non mostra più dieci chip da 0 a 9 ma cinque text faces su una riga, senza parole: `(^‿^)` `(•_•)` `(°ロ°)` `(>_<)` `(x_x)`. Come per il sonno non c'è riquadro: la faccia scelta si illumina (colore, grassetto, ingrandita, alone del suo colore) e le altre restano grigie. Il colore segue l'intensità (azzurro, verde, giallo, rosso, magenta) invece di bene/male. Ogni faccia salva un valore della scala di Foster esistente (2, 4, 6, 8, 9), quindi `sessionRpe`, `sessionLoad`, server e storico restano invariati; una bozza ripristinata con un vecchio valore senza faccia corrispondente non risulta selezionata e va scelta di nuovo. Aggiunti test sulla mappatura.
 
 ## Phase 212 — Routine: tocco e trascinamento distinti
 

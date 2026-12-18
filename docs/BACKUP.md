@@ -320,7 +320,10 @@ is run from **two** places with identical behaviour:
 - Options → Debug → **"Verifica backup"** button (`OptionsViewModel`).
 - The **end-of-session summary** (`SessionProgressViewModel`, only when `justCompleted` and
   a server is configured) — so a finished workout shows, right there, exactly which
-  exercises/routines it just pushed. Runs once on screen open, no retry loop.
+  exercises/routines it just pushed. Runs once on screen open, no retry loop. Sessions are
+  uploaded by `SyncWorker`, not by the verifier, so this run first waits (up to 60 s) for the
+  just-finished session's ledger row to leave `PENDING`; otherwise the manifest is read before
+  the upload lands and the new session always shows as not on the server.
 
 Both render the shared `ui/components/BackupVerifyBox.kt` composable (also exercised with
 sample data in the "Anteprima riepilogo" debug screen).

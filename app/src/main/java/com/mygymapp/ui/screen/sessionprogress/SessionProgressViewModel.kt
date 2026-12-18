@@ -24,7 +24,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -39,6 +41,13 @@ import javax.inject.Inject
  * so a configured-and-enabled sync never flashes a misleading "disattivata" first.
  */
 enum class SessionSyncStatus { CHECKING, SYNC_OFF, PENDING, SENT, FAILED }
+
+/** True once the session upload has a final answer (or sync is off): nothing left to wait for. */
+internal fun SessionSyncStatus.isSettled(): Boolean =
+    this != SessionSyncStatus.CHECKING && this != SessionSyncStatus.PENDING
+
+/** Cap on how long the end-of-session backup check waits for the session upload. */
+internal const val SESSION_UPLOAD_WAIT_MS = 60_000L
 
 data class SessionProgressUiState(
     val isLoading: Boolean = true,
@@ -148,6 +157,17 @@ class SessionProgressViewModel @Inject constructor(
             backupVerifyError = null,
             backupVerifyReport = null,
         )
+        // The session that was just finished is uploaded by SyncWorker, not by the
+        // verifier, which only counts sessions against the server manifest. Starting
+        // at screen open, the manifest was read before the upload landed, so the new
+        // session was always reported as "not on the server". Wait until this
+        // session's ledger row leaves PENDING (SENT or FAILED), with a cap so a stuck
+        // worker can't hold the box forever. The poll + worker observer keep
+        // syncStatus current.
+        _uiState.value = _uiState.value.copy(backupVerifyProgress = "Waiting for this session to upload…")
+        withTimeoutOrNull(SESSION_UPLOAD_WAIT_MS) {
+            uiState.first { it.syncStatus.isSettled() }
+        }
         val (error, report) = backupVerifyOutcomeBox(backupVerifier.run { progress ->
             _uiState.value = _uiState.value.copy(backupVerifyProgress = progress)
         })
