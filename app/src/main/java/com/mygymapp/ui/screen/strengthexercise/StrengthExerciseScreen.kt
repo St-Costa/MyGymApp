@@ -214,8 +214,7 @@ fun StrengthExerciseScreen(
                     }
                 }
 
-                // Rep-range header, centered. The old two-column "reps | Kg" header is gone:
-                // the weight/assist label added nothing (the set pickers are self-evident).
+                // Rep-range header, centered.
                 val repRangeText = remember(uiState.repRangeMin, uiState.repRangeMax) {
                     if (uiState.repRangeMin > 0 && uiState.repRangeMax > 0) {
                         "${uiState.repRangeMin} - ${uiState.repRangeMax}"
@@ -249,7 +248,29 @@ fun StrengthExerciseScreen(
                     )
                 }
 
-                HorizontalDivider()
+                // Discrete column labels keep the two pickers readable without adding
+                // another visual separator below the rep range.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "REPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                    )
+                    if (!isBodyweight) {
+                        Text(
+                            text = "KG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
 
                 // Set rows
                 uiState.sets.forEachIndexed { index, set ->
