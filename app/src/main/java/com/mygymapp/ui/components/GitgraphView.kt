@@ -44,6 +44,7 @@ import com.mygymapp.ui.theme.GitgraphGreen
 import com.mygymapp.ui.theme.GitgraphRed
 import com.mygymapp.ui.theme.OnPrimary
 import com.mygymapp.ui.theme.Primary
+import com.mygymapp.ui.theme.AbsenceSymbolPurple
 import com.mygymapp.data.model.AbsenceReason
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -407,13 +408,25 @@ private fun ScheduleCellView(
         modifier = Modifier.width(cellSize),
     ) {
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(cellSize)
                 .clip(shape)
                 .background(GitgraphEmpty)
                 .then(if (isToday) Modifier.border(2.dp, Color.White, shape) else Modifier)
                 .then(cellGestureModifier(onClick, onLongPress)),
-        )
+        ) {
+            // An empty schedule slot is an intentional rest day, not an unrendered cell.
+            // Keep the glyph inside the square so the week remains legible at a glance.
+            if (cell.routineNames.isEmpty()) {
+                RestDaySymbol(
+                    color = AbsenceSymbolPurple,
+                    background = GitgraphEmpty,
+                    size = cellSize * 0.94f,
+                    modifier = Modifier.size(cellSize * 0.94f),
+                )
+            }
+        }
         cell.routineNames.forEach { name ->
             AutoShrinkText(
                 text = name,
