@@ -31,11 +31,14 @@ class AbsenceRepository @Inject constructor(
     private fun file(): File = File(File(fileManager.root, "history"), "_absences.yaml")
 
     suspend fun getForWeek(weekMonday: LocalDate): Map<LocalDate, AbsenceReason> =
+        getForRange(weekMonday, weekMonday.plusDays(7))
+
+    suspend fun getForRange(start: LocalDate, endExclusive: LocalDate): Map<LocalDate, AbsenceReason> =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 read().mapNotNull { absence ->
                     runCatching { LocalDate.parse(absence.date) }.getOrNull()
-                        ?.takeIf { !it.isBefore(weekMonday) && it.isBefore(weekMonday.plusDays(7)) }
+                        ?.takeIf { !it.isBefore(start) && it.isBefore(endExclusive) }
                         ?.let { it to absence.reason }
                 }.toMap()
             }

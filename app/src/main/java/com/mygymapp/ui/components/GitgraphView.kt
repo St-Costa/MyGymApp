@@ -43,8 +43,6 @@ import com.mygymapp.ui.theme.AbsenceSymbolPurple
 import com.mygymapp.ui.theme.GitgraphGreen
 import com.mygymapp.ui.theme.GitgraphRed
 import com.mygymapp.ui.theme.OnPrimary
-import com.mygymapp.ui.theme.Primary
-import com.mygymapp.ui.theme.AbsenceSymbolPurple
 import com.mygymapp.data.model.AbsenceReason
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -94,6 +92,8 @@ data class RoutineChoice(
 fun GitgraphView(
     // 4 history rows (28 squares) covering the 4 weeks BEFORE the current one.
     days: List<DayStatus>,
+    historyAbsences: List<AbsenceReason?> = emptyList(),
+    historyRestDays: List<Boolean> = emptyList(),
     modifier: Modifier = Modifier,
     tonnageChanges: List<Double?> = emptyList(), // 28 values, one per square
     stretchMinutes: List<Int?> = emptyList(),    // fallback before cardio, one per square
@@ -190,7 +190,12 @@ fun GitgraphView(
                         val index = row * 7 + col
                         val sessionId = sessionIds.getOrNull(index)
                         val sessionDate = sessionDates.getOrNull(index)
-                        HistoryCell(
+                        val absence = historyAbsences.getOrNull(index)
+                        if (sessionId == null && absence != null) {
+                            AbsenceCellView(cellSize, shape, absence, false, null, null)
+                        } else if (sessionId == null && historyRestDays.getOrElse(index) { false }) {
+                            ScheduleCellView(cellSize, shape, nameMaxFontSp, ScheduleCell(), false, true, null, null)
+                        } else HistoryCell(
                             cellSize = cellSize,
                             shape = shape,
                             squareMaxFontSp = squareMaxFontSp,
@@ -281,6 +286,7 @@ fun GitgraphView(
                                 nameMaxFontSp = scheduleNameMaxFontSp,
                                 cell = cell,
                                 isToday = isToday,
+                                showRest = col <= todayDowIndex,
                                 // Same smart-cast shape as the session cell above: no `!!`
                                 // (a recomposition racing the callback to null used to be
                                 // a crash here).
@@ -400,6 +406,7 @@ private fun ScheduleCellView(
     nameMaxFontSp: Float,
     cell: ScheduleCell,
     isToday: Boolean,
+    showRest: Boolean,
     onClick: (() -> Unit)?,
     onLongPress: (() -> Unit)?,
 ) {
@@ -418,7 +425,7 @@ private fun ScheduleCellView(
         ) {
             // An empty schedule slot is an intentional rest day, not an unrendered cell.
             // Keep the glyph inside the square so the week remains legible at a glance.
-            if (cell.routineNames.isEmpty()) {
+            if (showRest && cell.routineNames.isEmpty()) {
                 RestDaySymbol(
                     color = AbsenceSymbolPurple,
                     background = GitgraphEmpty,

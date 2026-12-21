@@ -40,6 +40,8 @@ data class MainUiState(
     // 4 history rows (28 squares) covering the 4 weeks BEFORE the current one — the current
     // week lives only in the schedule row below, not duplicated here.
     val gitgraphDays: List<DayStatus> = List(28) { DayStatus.NONE },
+    val historyAbsences: List<AbsenceReason?> = List(28) { null },
+    val historyRestDays: List<Boolean> = List(28) { false },
     // One value per square (28 total): % change vs previous session, null if no comparison
     val gitgraphTonnageChanges: List<Double?> = List(28) { null },
     val gitgraphStretchMinutes: List<Int?> = List(28) { null },

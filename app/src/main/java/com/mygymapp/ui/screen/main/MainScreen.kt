@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,6 +98,8 @@ fun MainScreen(
             // Gitgraph
             GitgraphView(
                 days = uiState.gitgraphDays,
+                historyAbsences = uiState.historyAbsences,
+                historyRestDays = uiState.historyRestDays,
                 tonnageChanges = uiState.gitgraphTonnageChanges,
                 stretchMinutes = uiState.gitgraphStretchMinutes,
                 cardioMinutes = uiState.gitgraphCardioMinutes,
@@ -114,7 +117,10 @@ fun MainScreen(
                 todayRoutineName = uiState.todayRoutineName,
                 todaySessionId = uiState.todaySessionId,
                 todaySessionDate = uiState.todaySessionDate,
-                onScheduleCellClick = { options -> routineChoices = options },
+                onScheduleCellClick = { options ->
+                    if (options.size == 1) onNavigateToRoutine(options.single().routineId)
+                    else if (options.isNotEmpty()) routineChoices = options
+                },
                 onAbsenceLongPress = { date -> absenceDate = date },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -244,18 +250,19 @@ private fun RoutineCatchUpDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Which routine do you want to do?") },
+        title = { Text("Choose a routine", style = MaterialTheme.typography.headlineSmall) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 choices.forEach { choice ->
                     androidx.compose.material3.Surface(
                         onClick = { onSelect(choice.routineId) },
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     ) {
                         Text(
                             text = choice.routineName,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -281,8 +288,9 @@ private fun MainMenuTile(
             hapticTick()
             onClick()
         },
-        modifier = modifier.aspectRatio(1f),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
+        modifier = modifier.aspectRatio(1.25f),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(12.dp),
@@ -290,21 +298,21 @@ private fun MainMenuTile(
             verticalArrangement = Arrangement.Center,
         ) {
             if (isLoading) {
-                CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
+                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
             } else {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(36.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp),
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = label,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         }
     }

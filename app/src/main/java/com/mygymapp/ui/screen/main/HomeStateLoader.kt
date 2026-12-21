@@ -111,7 +111,7 @@ class HomeStateLoader @Inject constructor(
         //    current-week session outcomes fill in on the phase-2 emit a moment later.
         val history = workoutRepository.getGitgraphHistory(today)
         val allRoutines = routineRepository.getAll()
-        val absences = absenceRepository.getForWeek(currentWeekMonday)
+        val absences = absenceRepository.getForRange(startDate, currentWeekMonday.plusDays(7))
 
         val days = history.days.map { it.status.toUiStatus() }
         val gitgraphTonnageChanges = history.days.map { it.tonnageChangePct }
@@ -136,6 +136,8 @@ class HomeStateLoader @Inject constructor(
 
         val phase1 = MainUiState(
             gitgraphDays = days,
+            historyAbsences = history.days.map { absences[LocalDate.parse(it.date)] },
+            historyRestDays = history.days.indices.map { routinesForColumn(allRoutines, it % 7).isEmpty() },
             gitgraphTonnageChanges = gitgraphTonnageChanges,
             gitgraphStretchMinutes = gitgraphStretchMinutes,
             gitgraphCardioMinutes = gitgraphCardioMinutes,
