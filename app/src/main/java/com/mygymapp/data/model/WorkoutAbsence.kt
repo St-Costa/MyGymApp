@@ -5,6 +5,7 @@ enum class AbsenceReason {
     TOO_TIRED,
     BAD_WEATHER,
     ILL,
+    WORK,
 }
 
 data class WorkoutAbsence(

@@ -117,5 +117,23 @@ private fun DrawScope.drawAbsenceSymbol(reason: AbsenceReason, color: Color) {
             drawLine(color, Offset(size.width * 0.50f, size.height * 0.42f), Offset(size.width * 0.50f, size.height * 0.68f), strokeWidth = stroke.width)
             drawLine(color, Offset(size.width * 0.37f, size.height * 0.55f), Offset(size.width * 0.63f, size.height * 0.55f), strokeWidth = stroke.width)
         }
+        AbsenceReason.WORK -> {
+            val handle = Path().apply {
+                moveTo(size.width * 0.36f, size.height * 0.30f)
+                lineTo(size.width * 0.36f, size.height * 0.20f)
+                lineTo(size.width * 0.64f, size.height * 0.20f)
+                lineTo(size.width * 0.64f, size.height * 0.30f)
+            }
+            drawPath(handle, color, style = stroke)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(size.width * 0.14f, size.height * 0.30f),
+                size = Size(size.width * 0.72f, size.height * 0.49f),
+                cornerRadius = CornerRadius(size.minDimension * 0.06f),
+                style = stroke,
+            )
+            drawLine(color, Offset(size.width * 0.16f, size.height * 0.49f), Offset(size.width * 0.84f, size.height * 0.49f), strokeWidth = stroke.width)
+            drawLine(color, Offset(size.width * 0.50f, size.height * 0.46f), Offset(size.width * 0.50f, size.height * 0.56f), strokeWidth = stroke.width)
+        }
     }
 }

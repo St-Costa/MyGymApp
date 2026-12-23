@@ -2,6 +2,10 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 216 — Assenza per lavoro
+
+Il lavoro è un nuovo motivo per saltare un allenamento, selezionabile con un'icona a valigetta e visibile anche nello storico. Il motivo viene salvato e sincronizzato insieme agli altri.
+
 ## Phase 215 — Invio incrementale e verifica sicura del backup
 
 Send conserva le ricevute e accoda solo file nuovi o modificati, mostrando code, errori e tempi. L'app e il server confrontano l'ultimo hash confermato prima di aggiornare o cancellare; i conflitti non sovrascrivono dati e possono essere risolti esplicitamente scegliendo la copia del telefono o ripristinando quella del server. Verify & Repair richiede un manifest ricalcolato, verifica sessioni, esercizi, routine, readiness, pesate ed ECG e ripristina solo file mancanti tramite creazione condizionale; segnala gli ECG senza copia locale non verificabili o mancanti. Le ricevute ECG nuove conservano anche l'hash non compresso. Il server controlla l'esistenza dei file grezzi prima di rispondere duplicate, protegge tombstone e scritture concorrenti; restore non sovrascrive se non riesce a salvare la copia precedente. Richiede l'aggiornamento coordinato del server prima dell'app. Rimossi anche i divisori orizzontali tra set nelle schermate forza e stretching.
