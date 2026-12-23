@@ -30,6 +30,7 @@ import com.mygymapp.data.sync.RestorePathPolicy
 import com.mygymapp.data.sync.RestoreResult
 import com.mygymapp.data.sync.RepoSyncCoordinator
 import com.mygymapp.data.sync.RestoreCounts
+import com.mygymapp.data.sync.writeRestoredFileSafely
 import com.mygymapp.data.sync.restoreInBatches
 import com.mygymapp.data.repository.ExerciseRepository
 import com.mygymapp.data.repository.RoutineRepository
@@ -37,7 +38,6 @@ import com.mygymapp.data.DataChangedSignal
 import com.mygymapp.ui.screen.main.HomeStateLoader
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
-import com.mygymapp.data.util.AtomicFiles
 import com.mygymapp.data.sync.ScaleWeighInLedgerRepository
 import com.mygymapp.data.sync.ScaleWeighInSyncWorker
 import com.mygymapp.data.sync.SyncApi
@@ -77,15 +77,18 @@ data class OptionsUiState(
     val syncEnabled: Boolean = false,
     val syncPendingCount: Int = 0,
     val syncSessionsPending: Int = 0,
+    val syncReadinessPending: Int = 0,
     val syncScalePending: Int = 0,
     val syncEcgPending: Int = 0,
     val syncRepoPending: Int = 0,
     val syncLastSuccessAt: String? = null,
+    val syncLastError: String? = null,
     val syncIsTestingConnection: Boolean = false,
     val syncConnectionTestResult: Boolean? = null, // null = not tested yet this session
     val syncIsResyncing: Boolean = false,
     // Set when syncIsResyncing starts, to 0..1 as ledgers drain — see resyncAll().
     val syncResyncProgress: Float = 0f,
+    val syncResyncMessage: String? = null,
     // Full-store restore (docs/BACKUP.md §3.6) — "Ripristina".
     val syncIsRestoring: Boolean = false,
     val syncRestoreResult: String? = null,
@@ -94,6 +97,7 @@ data class OptionsUiState(
     val backupVerifyProgress: String? = null,
     val backupVerifyError: String? = null,          // set instead of report on a hard failure
     val backupVerifyReport: BackupVerifyReport? = null,
+    val backupResolveMessage: String? = null,
     // ECG debug send (docs/SYNC.md "Fourth record type: raw ECG")
     val ecgDebugRecording: Boolean = false,
     val ecgDebugSecondsLeft: Int = 0,
@@ -314,38 +318,36 @@ class OptionsViewModel @Inject constructor(
      */
     private fun refreshSyncStatus() {
         viewModelScope.launch {
-            val sessionsPending = syncLedgerRepository.pendingCount()
-            val readinessPending = readinessLedgerRepository.getPending().size
-            val scalePending = scaleWeighInLedgerRepository.getPending().size
-            val ecgPending = ecgSyncLedgerRepository.getPending().size
-            val repoPending = repoLedgerRepository.pendingCount()
+            val sessions = syncLedgerRepository.getPending()
+            val readiness = readinessLedgerRepository.getPending()
+            val scale = scaleWeighInLedgerRepository.getPending()
+            val ecg = ecgSyncLedgerRepository.getPending()
+            val repo = repoLedgerRepository.getPending()
+            val errors = sessions.map { Triple(it.lastAttemptAt, "Session ${it.sessionId}", it.lastError) } +
+                readiness.map { Triple(it.lastAttemptAt, "Readiness ${it.sessionId}", it.lastError) } +
+                scale.map { Triple(it.lastAttemptAt, "Weigh-in ${it.sessionId}", it.lastError) } +
+                ecg.map { Triple(it.lastAttemptAt, "ECG ${it.sessionId}", it.lastError) } +
+                repo.map { Triple(it.lastAttemptAt, it.relPath, it.lastError) }
+            val lastError = errors.filter { it.third.isNotBlank() }.maxByOrNull { it.first }
             val lastSuccess = syncLedgerRepository.lastSuccessfulSyncAt()
             _uiState.value = _uiState.value.copy(
-                syncPendingCount = sessionsPending + readinessPending + scalePending + ecgPending + repoPending,
-                syncSessionsPending = sessionsPending,
-                syncScalePending = scalePending,
-                syncEcgPending = ecgPending,
-                syncRepoPending = repoPending,
+                syncPendingCount = sessions.size + readiness.size + scale.size + ecg.size + repo.size,
+                syncSessionsPending = sessions.size,
+                syncReadinessPending = readiness.size,
+                syncScalePending = scale.size,
+                syncEcgPending = ecg.size,
+                syncRepoPending = repo.size,
                 syncLastSuccessAt = lastSuccess,
+                syncLastError = lastError?.let {
+                    val detail = if (it.third.startsWith("HTTP 404"))
+                        "Server needs an update for safe sync" else it.third
+                    "${it.second}: $detail"
+                },
             )
         }
     }
 
-    /**
-     * Re-enqueues every session, readiness event, scale weigh-in, and still-on-disk raw
-     * ECG file for delivery, regardless of prior SENT status — a full backfill across all
-     * four independent sync pipelines (docs/SYNC.md §1.5/§3.5). Named "Invia tutti i dati
-     * in coda" in the UI. Useful whenever the server was offline/not-yet-built when some of
-     * this data was created (the common case while developing the server side — data is
-     * always persisted and queued locally regardless of whether the server exists yet),
-     * or to resend everything after improving a server-side parser.
-     *
-     * ECG is the one pipeline where this can't be a true backfill: unlike sessions/
-     * readiness/scale (permanent local records), a raw `.ecg` file is deleted once
-     * [EcgSyncWorker] confirms SENT — so this only re-enqueues whatever `.ecg` files still
-     * happen to be sitting in `gymdata/ecg/` (pending/failed/not-yet-queued), not anything
-     * already delivered and cleaned up.
-     */
+    /** Queue local records missing from the ledger or changed since their last receipt. */
     fun resyncAll() {
         // Guards against a double-tap firing this twice concurrently — Compose recomposes
         // (and disables the button) only after this state write lands, so a second tap
@@ -354,107 +356,110 @@ class OptionsViewModel @Inject constructor(
         // throws FileNotFoundException, crashing the app — this happened for real, see
         // CHANGELOG).
         if (_uiState.value.syncIsResyncing) return
-        _uiState.value = _uiState.value.copy(syncIsResyncing = true, syncResyncProgress = 0f)
+        _uiState.value = _uiState.value.copy(syncIsResyncing = true, syncResyncProgress = 0f, syncResyncMessage = "Preparing files…")
         viewModelScope.launch {
-            val sessions = workoutRepository.getAllCompletedSessions()
-            val readinessEvents = readinessRepository.getAll()
-            val weighIns = scaleHistoryRepository.getAll()
-            val ecgFiles = fileManager.getDir("ecg").listFiles { f -> f.extension == "ecg" }?.toList().orEmpty()
-            // Full-store backup (docs/BACKUP.md §3.3): every exercise/routine .md on disk,
-            // re-queued regardless of prior SENT status — the phone-side backfill for the
-            // fifth pipeline. Deletions are not re-derived here (a gone file leaves no
-            // trace to walk); those flow through markDeleted() at delete time only.
-            val repoFiles = (
-                fileManager.getDir("exercises").listFiles { f -> f.extension == "md" }?.toList().orEmpty() +
-                    fileManager.getDir("routines").listFiles { f -> f.extension == "md" }?.toList().orEmpty()
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            appLogger.i(TAG, "Manual send started")
+            try {
+                val sessions = workoutRepository.getAllCompletedSessions()
+                val readinessEvents = readinessRepository.getAll()
+                val weighIns = scaleHistoryRepository.getAll()
+                val ecgFiles = fileManager.getDir("ecg").listFiles { f -> f.extension == "ecg" }?.toList().orEmpty()
+                // Full-store backup (docs/BACKUP.md §3.3): scan exercise/routine files for changes,
+                // including files missing from the ledger, for the
+                // fifth pipeline. Deletions are not re-derived here (a gone file leaves no
+                // trace to walk); those flow through markDeleted() at delete time only.
+                val repoFiles = (
+                    fileManager.getDir("exercises").listFiles { f -> f.extension == "md" }?.toList().orEmpty() +
+                        fileManager.getDir("routines").listFiles { f -> f.extension == "md" }?.toList().orEmpty()
+                    )
+
+                withContext(Dispatchers.IO) {
+                    syncLedgerRepository.ensureAllQueued(sessions.map { session ->
+                        Triple(session.id, workoutRepository.relPathFor(session), workoutRepository.fileFor(session))
+                    })
+                    readinessLedgerRepository.ensureAllQueued(readinessEvents.map { event ->
+                        Triple(event.id, "readiness/${event.id}.md", readinessRepository.fileFor(event))
+                    })
+                    scaleWeighInLedgerRepository.ensureAllQueued(weighIns.map { weighIn ->
+                        Triple(weighIn.id, scaleHistoryRepository.relPathFor(weighIn.id), scaleHistoryRepository.fileFor(weighIn.id))
+                    })
+                    ecgFiles.forEach { file ->
+                        // Unlike the other three, this file can vanish between the listFiles()
+                        // snapshot above and here — EcgSyncWorker deletes it as soon as a
+                        // concurrent send confirms SENT (see class doc: "not a true backfill").
+                        val bytes = try { file.readBytes() } catch (_: java.io.FileNotFoundException) { null }
+                        if (bytes != null) {
+                            val sessionId = file.nameWithoutExtension
+                            ecgSyncLedgerRepository.ensureQueued(sessionId, "ecg/${file.name}", bytes)
+                        }
+                    }
+                    repoFiles.forEach { file ->
+                        if (file.exists()) {
+                            val relPath = "${file.parentFile?.name}/${file.name}"
+                            // requeueIfChanged is a no-op if the exact bytes are already SENT —
+                            // so a "resync all" tap won't needlessly re-POST an unchanged
+                            // exercise, only genuinely-stale or never-sent ones.
+                            repoLedgerRepository.requeueIfChanged(relPath, file.readBytes())
+                        }
+                    }
+                }
+
+                // Use the current queue size as an approximate progress baseline. New or
+                // concurrently completed work can change the pending count during the send.
+                val totalQueued = pendingSyncCount()
+                val preparationMs = android.os.SystemClock.elapsedRealtime() - startedAt
+                appLogger.i(TAG, "Manual send prepared: pending=$totalQueued, preparationMs=$preparationMs")
+                _uiState.value = _uiState.value.copy(syncResyncMessage = "Sending: $totalQueued items pending…")
+
+                // "Invia" is itself the opt-in — force past the toggle.
+                SyncWorker.Scheduler.runExpedited(appContext, force = true)
+                ReadinessSyncWorker.Scheduler.runExpedited(appContext, force = true)
+                ScaleWeighInSyncWorker.Scheduler.runExpedited(appContext, force = true)
+                EcgSyncWorker.Scheduler.runExpedited(appContext, force = true)
+                RepoSyncWorker.Scheduler.runExpedited(appContext, force = true)
+
+                val remaining = if (totalQueued > 0) trackResyncProgress(totalQueued) else 0
+                val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt
+                appLogger.i(TAG, "Manual send finished: pending=$remaining, elapsedMs=$elapsedMs")
+                _uiState.value = _uiState.value.copy(
+                    syncResyncMessage = if (remaining == 0) "No items pending. Use Verify & Repair to check the server."
+                        else "Still pending: $remaining items. Sending will retry in the background.",
                 )
-
-            withContext(Dispatchers.IO) {
-                sessions.forEach { session ->
-                    val file = workoutRepository.fileFor(session)
-                    if (file.exists()) {
-                        syncLedgerRepository.enqueue(session.id, workoutRepository.relPathFor(session), file)
-                    }
-                }
-                readinessEvents.forEach { event ->
-                    val file = readinessRepository.fileFor(event)
-                    if (file.exists()) {
-                        readinessLedgerRepository.enqueue(event.id, "readiness/${event.id}.md", file)
-                    }
-                }
-                weighIns.forEach { weighIn ->
-                    val file = scaleHistoryRepository.fileFor(weighIn.id)
-                    if (file.exists()) {
-                        scaleWeighInLedgerRepository.enqueue(
-                            weighIn.id,
-                            scaleHistoryRepository.relPathFor(weighIn.id),
-                            file,
-                        )
-                    }
-                }
-                ecgFiles.forEach { file ->
-                    // Unlike the other three, this file can vanish between the listFiles()
-                    // snapshot above and here — EcgSyncWorker deletes it as soon as a
-                    // concurrent send confirms SENT (see class doc: "not a true backfill").
-                    if (file.exists()) {
-                        val sessionId = file.nameWithoutExtension
-                        ecgSyncLedgerRepository.enqueue(sessionId, "ecg/${file.name}", file.readBytes())
-                    }
-                }
-                repoFiles.forEach { file ->
-                    if (file.exists()) {
-                        val relPath = "${file.parentFile?.name}/${file.name}"
-                        // requeueIfChanged is a no-op if the exact bytes are already SENT —
-                        // so a "resync all" tap won't needlessly re-POST an unchanged
-                        // exercise, only genuinely-stale or never-sent ones.
-                        repoLedgerRepository.requeueIfChanged(relPath, file.readBytes())
-                    }
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appLogger.e(TAG, "Manual send failed", e)
+                _uiState.value = _uiState.value.copy(syncResyncMessage = "Send failed: ${e.message ?: "unknown error"}")
+            } finally {
+                refreshSyncStatus()
+                _uiState.value = _uiState.value.copy(syncIsResyncing = false)
             }
-
-            // Snapshot the total just-enqueued count once, right after enqueueing — this is
-            // the denominator for the progress bar. Re-reading "pending" after this point
-            // would undercount if new items got queued concurrently (e.g. a session ending
-            // mid-resync) or overcount completed work as still-total, so the denominator is
-            // fixed at start and the numerator (below) is "how many of THIS batch drained."
-            val totalQueued = sessions.size + readinessEvents.size + weighIns.size + ecgFiles.size + repoFiles.size
-
-            // "Invia" is itself the opt-in — force past the toggle.
-            SyncWorker.Scheduler.runExpedited(appContext, force = true)
-            ReadinessSyncWorker.Scheduler.runExpedited(appContext, force = true)
-            ScaleWeighInSyncWorker.Scheduler.runExpedited(appContext, force = true)
-            EcgSyncWorker.Scheduler.runExpedited(appContext, force = true)
-            RepoSyncWorker.Scheduler.runExpedited(appContext, force = true)
-
-            if (totalQueued > 0) {
-                trackResyncProgress(totalQueued)
-            }
-
-            refreshSyncStatus()
-            _uiState.value = _uiState.value.copy(syncIsResyncing = false, syncResyncProgress = 1f)
         }
     }
 
     /**
-     * Polls the four ledgers' pending counts every second and derives a 0..1 progress
+     * Polls the five ledgers' pending counts every second and derives a 0..1 progress
      * fraction from how much of [totalQueued] has drained, until either everything's gone
      * or a 60s timeout elapses (workers retry on their own after that — this is a UI
      * progress indicator, not a substitute for WorkManager's own retry/backoff).
      */
-    private suspend fun trackResyncProgress(totalQueued: Int) {
+    private suspend fun pendingSyncCount(): Int = syncLedgerRepository.pendingCount() +
+        readinessLedgerRepository.getPending().size + scaleWeighInLedgerRepository.getPending().size +
+        ecgSyncLedgerRepository.getPending().size + repoLedgerRepository.pendingCount()
+
+    private suspend fun trackResyncProgress(totalQueued: Int): Int {
         val deadline = System.currentTimeMillis() + RESYNC_PROGRESS_TIMEOUT_MILLIS
         while (System.currentTimeMillis() < deadline) {
-            val stillPending = syncLedgerRepository.pendingCount() +
-                readinessLedgerRepository.getPending().size +
-                scaleWeighInLedgerRepository.getPending().size +
-                ecgSyncLedgerRepository.getPending().size +
-                repoLedgerRepository.pendingCount()
+            val stillPending = pendingSyncCount()
             _uiState.value = _uiState.value.copy(
                 syncResyncProgress = resyncProgress(totalQueued, stillPending),
+                syncResyncMessage = "Sending: $stillPending items pending…",
             )
-            if (stillPending <= 0) return
+            if (stillPending <= 0) return 0
             kotlinx.coroutines.delay(1_000L)
         }
+        return pendingSyncCount()
     }
 
     // ─── Full-store restore (docs/BACKUP.md §3.6) ───────────────────────────
@@ -558,7 +563,8 @@ class OptionsViewModel @Inject constructor(
         var overwritten = 0
         var failed = downloadFailures
         val conflictStamp = java.time.LocalDateTime.now()
-            .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")) +
+            "-" + java.util.UUID.randomUUID().toString().take(8)
         for ((relPath, bytes) in files) {
             // Allowlist, not just traversal check: the server must never make the phone
             // overwrite sync ledgers, logs, caches or derived sidecars (Sprint 1).
@@ -566,53 +572,11 @@ class OptionsViewModel @Inject constructor(
             val target = java.io.File(fileManager.root, relPath)
             // Hash + file I/O off the Main thread — restore batches can be hundreds of files.
             val write = withContext(Dispatchers.IO) {
-                val h = "sha256:" + java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(bytes).joinToString("") { "%02x".format(it) }
-                val localBytes = if (target.exists()) {
-                    runCatching { target.readBytes() }.getOrNull()
-                } else null
-                val lh = localBytes?.let {
-                    "sha256:" + java.security.MessageDigest.getInstance("SHA-256")
-                        .digest(it).joinToString("") { "%02x".format(it) }
-                }
-                if (lh == h) {
-                    return@withContext RestoreWrite(
-                        hash = h,
-                        unchanged = true,
-                        overwroteLocal = false,
-                        wrote = true,
-                    )
-                }
-                if (localBytes != null) {
-                    val bak = java.io.File(
-                        fileManager.root,
-                        conflictBackupRelPath(relPath, conflictStamp),
-                    )
-                    val stashed = runCatching {
-                        bak.parentFile?.mkdirs()
-                        AtomicFiles.writeBytesAtomically(bak, localBytes)
-                    }
-                    if (stashed.isSuccess) {
-                        appLogger.w(
-                            TAG,
-                            "Restore overwrote $relPath (local $lh → server $h); " +
-                                "local copy stashed at ${conflictBackupRelPath(relPath, conflictStamp)}",
-                        )
-                    } else {
-                        appLogger.w(TAG, "Restore overwrote $relPath but the local stash failed")
-                    }
-                }
-                val w = runCatching {
-                    target.parentFile?.mkdirs()
-                    AtomicFiles.writeBytesAtomically(target, bytes)
-                }.isSuccess
-                RestoreWrite(
-                    hash = h,
-                    unchanged = false,
-                    overwroteLocal = localBytes != null,
-                    wrote = w,
-                )
+                val stash = java.io.File(fileManager.root, conflictBackupRelPath(relPath, conflictStamp))
+                writeRestoredFileSafely(target, stash, bytes)
             }
+            if (!write.wrote) appLogger.w(TAG, "Restore skipped $relPath: unable to preserve or write local data")
+            else if (write.overwroteLocal) appLogger.i(TAG, "Restore saved the previous copy of $relPath")
             if (write.unchanged) {
                 if (relPath.startsWith("exercises/") || relPath.startsWith("routines/")) {
                     repoLedgerRepository.markRestored(relPath, write.hash)
@@ -670,12 +634,7 @@ class OptionsViewModel @Inject constructor(
 
     // ─── Backup round-trip check (docs/BACKUP.md §3.7) ──────────────────────
 
-    /**
-     * Runs the full-store backup round-trip ([BackupVerifier]) against the user's real
-     * exercises/routines and surfaces it as a git-diff-style block ([BackupVerifyReport]).
-     * The same [BackupVerifier] is run from the end-of-session summary — see
-     * `SessionProgressViewModel`.
-     */
+    /** Compares the server manifest and repairs locally available missing files. */
     fun verifyBackupRoundTrip() {
         if (_uiState.value.backupVerifyRunning) return
         _uiState.value = _uiState.value.copy(
@@ -683,9 +642,10 @@ class OptionsViewModel @Inject constructor(
             backupVerifyProgress = "Starting backup check…",
             backupVerifyError = null,
             backupVerifyReport = null,
+            backupResolveMessage = null,
         )
         viewModelScope.launch {
-            val outcome = backupVerifier.run { progress ->
+            val outcome = backupVerifier.run(repair = true) { progress ->
                 _uiState.value = _uiState.value.copy(backupVerifyProgress = progress)
             }
             refreshSyncStatus()
@@ -696,6 +656,40 @@ class OptionsViewModel @Inject constructor(
                 backupVerifyError = error,
                 backupVerifyReport = report,
             )
+        }
+    }
+
+    /** User has explicitly chosen the phone versions listed in the latest comparison. */
+    fun usePhoneForBackupConflicts() {
+        val conflicts = _uiState.value.backupVerifyReport?.conflicts.orEmpty()
+        if (conflicts.isEmpty() || _uiState.value.backupVerifyRunning) return
+        _uiState.value = _uiState.value.copy(
+            backupVerifyRunning = true, backupVerifyProgress = "Resolving conflicts…", backupResolveMessage = null,
+        )
+        viewModelScope.launch {
+            try {
+                val resolved = backupVerifier.resolveFromPhone(conflicts) { progress ->
+                    _uiState.value = _uiState.value.copy(backupVerifyProgress = progress)
+                }
+                val outcome = backupVerifier.run { progress ->
+                    _uiState.value = _uiState.value.copy(backupVerifyProgress = progress)
+                }
+                val (error, report) = backupVerifyOutcomeBox(outcome)
+                _uiState.value = _uiState.value.copy(
+                    backupVerifyError = error,
+                    backupVerifyReport = report,
+                    backupResolveMessage = "Applied ${resolved.applied}/${conflicts.size} phone versions." +
+                        resolved.errors.take(3).joinToString(separator = "; ", prefix = if (resolved.errors.isEmpty()) "" else " "),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appLogger.e(TAG, "Conflict resolution failed", e)
+                _uiState.value = _uiState.value.copy(backupVerifyError = "Conflict resolution failed: ${e.message}")
+            } finally {
+                _uiState.value = _uiState.value.copy(backupVerifyRunning = false, backupVerifyProgress = null)
+                refreshSyncStatus()
+            }
         }
     }
 
@@ -830,14 +824,6 @@ class OptionsViewModel @Inject constructor(
         /** How long the self-test hunts the strap before giving up. */
         private const val POLAR_SEARCH_TIMEOUT_SECONDS = 30
     }
-
-    /** Outcome of one pulled file's disk write in [applyRestoredFiles]. */
-    private data class RestoreWrite(
-        val hash: String,
-        val unchanged: Boolean,
-        val overwroteLocal: Boolean,
-        val wrote: Boolean,
-    )
 
     // ─── Polar self-test (Options → Debug) ───────────────────────────────────────
 

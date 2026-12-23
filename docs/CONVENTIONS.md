@@ -2,6 +2,21 @@
 
 Patterns that are load-bearing but non-obvious, plus things that bit us once and should not bite again. Read this before touching ViewModels, navigation callbacks, or the Polar subsystem.
 
+## Conditional backup receipts
+
+`lastSentHash` is the last server-confirmed content for the same path, not the hash of the
+latest local edit. Preserve it across enqueue/requeue and only advance it after a matching
+receipt. A missing baseline stays unknown: the safe server rejects an existing different
+file rather than assuming either side wins. The ECG ledger separately stores the raw hash;
+its transport hash covers gzip and cannot verify the server's decompressed file. Never
+delete the phone ECG on an unrecognized or mismatched receipt.
+
+`VERIFY & REPAIR` requires a fresh, validated manifest and uses create-only endpoints for
+missing files. Existing differences require a user choice; applying a phone choice is
+conditional on both the observed server hash and the current phone hash. Restore must
+stash local bytes successfully before replacing a conflict. The server must be updated
+before the app, and its conditional-write lock assumes the configured single worker.
+
 ## ⛔ Back up on-device data before ANY install/uninstall/test op
 
 The user's entire data set is **only** in `/data/data/com.mygymapp/files/gymdata/` on the

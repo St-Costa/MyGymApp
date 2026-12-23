@@ -112,6 +112,7 @@ fun OptionsScreen(
                 onEnabledChange = viewModel::setSyncEnabled,
                 onTestConnection = viewModel::testConnection,
                 onVerifyBackup = viewModel::verifyBackupRoundTrip,
+                onUsePhoneForConflicts = viewModel::usePhoneForBackupConflicts,
                 onResyncAll = viewModel::resyncAll,
                 onRestoreFromServer = viewModel::restoreFromServer,
             )
@@ -281,11 +282,13 @@ private fun ServerSettingsSection(
     onEnabledChange: (Boolean) -> Unit,
     onTestConnection: () -> Unit,
     onVerifyBackup: () -> Unit,
+    onUsePhoneForConflicts: () -> Unit,
     onResyncAll: () -> Unit,
     onRestoreFromServer: () -> Unit,
 ) {
     val configured = uiState.syncServerUrl.isNotBlank() && uiState.syncBearerToken.isNotBlank()
     var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showConflictConfirm by remember { mutableStateOf(false) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -365,7 +368,7 @@ private fun ServerSettingsSection(
 
             // Full-store backup round-trip: keep this with the server connection controls.
             Text(
-                "Push exercises/routines not yet on the server, then re-download and verify they are identical.",
+                "Compare local data with the server and repair missing files. Conflicts are reported without overwriting.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -377,7 +380,7 @@ private fun ServerSettingsSection(
                 if (uiState.backupVerifyRunning) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 } else {
-                    com.mygymapp.ui.components.ActionButtonText("VERIFY BACKUP")
+                    com.mygymapp.ui.components.ActionButtonText("VERIFY & REPAIR")
                 }
             }
             if (uiState.backupVerifyRunning || uiState.backupVerifyError != null || uiState.backupVerifyReport != null) {
@@ -387,6 +390,14 @@ private fun ServerSettingsSection(
                     error = uiState.backupVerifyError,
                     report = uiState.backupVerifyReport,
                 )
+            }
+            uiState.backupResolveMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (!uiState.backupVerifyRunning && !uiState.backupVerifyReport?.conflicts.isNullOrEmpty()) {
+                OutlinedButton(onClick = { showConflictConfirm = true }) {
+                    com.mygymapp.ui.components.ActionButtonText("USE PHONE VERSIONS")
+                }
+                Text("To use server versions instead, use Restore below; local copies are saved.",
+                    style = MaterialTheme.typography.bodySmall)
             }
 
             // Sync status is shown in both toggle states. With sync OFF nothing drains on
@@ -406,7 +417,7 @@ private fun ServerSettingsSection(
                         )
                         Column {
                             Text(
-                                "All synced",
+                                "Queue empty",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -426,25 +437,27 @@ private fun ServerSettingsSection(
                 PendingItemsList(uiState)
             }
 
-            // "Invia": a full backfill re-enqueue. Always available (not just
-            // while sync is OFF) — it's the escape hatch when you're not sure the
-            // background workers delivered everything.
+            // Queue and send local changes, including entries missing from the ledger.
             Button(
                 onClick = onResyncAll,
                 enabled = !uiState.syncIsResyncing && configured,
                 modifier = Modifier.fillMaxWidth(0.85f).align(Alignment.CenterHorizontally),
             ) {
                 if (uiState.syncIsResyncing) {
-                    com.mygymapp.ui.components.ActionButtonText("SENDING… ${(uiState.syncResyncProgress * 100).toInt()}%")
+                    com.mygymapp.ui.components.ActionButtonText("SENDING…")
                 } else {
                     com.mygymapp.ui.components.ActionButtonText("SEND")
                 }
             }
-            if (uiState.syncIsResyncing) {
+            if (uiState.syncIsResyncing && uiState.syncResyncMessage?.startsWith("Sending:") == true) {
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { uiState.syncResyncProgress },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            uiState.syncResyncMessage?.let { message ->
+                Text(message, style = MaterialTheme.typography.bodySmall)
             }
 
             // Full-store restore (docs/BACKUP.md §3.6): pull-only, never deletes local
@@ -468,6 +481,26 @@ private fun ServerSettingsSection(
                 }
             }
         }
+    }
+
+    if (showConflictConfirm) {
+        val conflicts = uiState.backupVerifyReport?.conflicts.orEmpty()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showConflictConfirm = false },
+            title = { Text("Use phone versions?") },
+            text = {
+                Text("This replaces ${conflicts.size} conflicting server files with the phone versions. " +
+                    "Files that changed again will be skipped.\n\n" +
+                    conflicts.take(10).joinToString("\n") { it.relPath } +
+                    if (conflicts.size > 10) "\n…" else "")
+            },
+            confirmButton = {
+                Button(onClick = { showConflictConfirm = false; onUsePhoneForConflicts() }) { Text("USE PHONE") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showConflictConfirm = false }) { Text("CANCEL") }
+            },
+        )
     }
 
     if (showRestoreConfirm) {
@@ -514,6 +547,7 @@ private fun PendingItemsList(uiState: OptionsUiState) {
         Text("Queued:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         listOf(
             "Sessions" to uiState.syncSessionsPending,
+            "Readiness" to uiState.syncReadinessPending,
             "Weigh-ins" to uiState.syncScalePending,
             "ECG" to uiState.syncEcgPending,
             "Routines/exercises" to uiState.syncRepoPending,
@@ -523,6 +557,9 @@ private fun PendingItemsList(uiState: OptionsUiState) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        uiState.syncLastError?.let { error ->
+            Text("Last error: $error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         if (uiState.syncLastSuccessAt != null) {
             Text(

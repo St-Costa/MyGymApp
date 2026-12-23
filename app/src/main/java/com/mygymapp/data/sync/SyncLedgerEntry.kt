@@ -84,6 +84,8 @@ data class SyncLedgerEntry(
     val bytesSent: Long = 0,
     val durationMs: Long = 0,
     val serverStatus: String = "",
+    /** Last server-confirmed bytes for this path, retained while newer edits are pending. */
+    val lastSentHash: String = "",
 )
 
 /**
@@ -101,6 +103,8 @@ data class EcgSyncLedgerEntry(
     val lastError: String = "",
     val contentHash: String = "",
     val enqueuedAt: String = "",
+    /** Hash of the uncompressed recording, retained after the phone deletes the file. */
+    val rawContentHash: String = "",
 )
 
 /**
@@ -123,4 +127,13 @@ data class RepoLedgerEntry(
     val lastAttemptAt: String = "",
     val lastError: String = "",
     val contentHash: String = "",
+    val lastSentHash: String = "",
 )
+
+internal fun SyncLedgerEntry.confirmedHash(): String = lastSentHash.ifBlank {
+    if (status == SyncStatus.SENT) contentHash else ""
+}
+
+internal fun RepoLedgerEntry.confirmedHash(): String = lastSentHash.ifBlank {
+    if (status == SyncStatus.SENT && op == "upsert") contentHash else ""
+}

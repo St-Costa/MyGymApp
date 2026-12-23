@@ -88,6 +88,7 @@ class RepoLedgerRepository @Inject constructor(
                 lastAttemptAt = fields["lastAttemptAt"] as? String ?: "",
                 lastError = fields["lastError"] as? String ?: "",
                 contentHash = fields["contentHash"] as? String ?: "",
+                lastSentHash = fields["lastSentHash"] as? String ?: "",
             )
         }
         return result
@@ -126,6 +127,7 @@ class RepoLedgerRepository @Inject constructor(
             sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
             sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
             sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
+            sb.appendLine("    lastSentHash: \"${escapeLedgerString(entry.lastSentHash)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -148,7 +150,7 @@ class RepoLedgerRepository @Inject constructor(
             // state (never seen, PENDING/FAILED, or a stale DELETED_* the file has come
             // back from) falls through to a fresh PENDING upsert.
             if (existing != null &&
-                existing.status == SyncStatus.SENT &&
+                existing.status in setOf(SyncStatus.SENT, SyncStatus.PENDING, SyncStatus.FAILED) &&
                 existing.op == "upsert" &&
                 existing.contentHash == newHash
             ) {
@@ -160,6 +162,7 @@ class RepoLedgerRepository @Inject constructor(
                 status = SyncStatus.PENDING,
                 attempts = 0,
                 contentHash = newHash,
+                lastSentHash = existing?.confirmedHash().orEmpty(),
             )
             writeAllUnlocked(all)
         }
@@ -189,6 +192,7 @@ class RepoLedgerRepository @Inject constructor(
                 status = SyncStatus.DELETED_PENDING,
                 attempts = 0,
                 contentHash = lastKnownHash,
+                lastSentHash = existing?.confirmedHash().orEmpty(),
             )
             writeAllUnlocked(all)
         }
@@ -208,6 +212,7 @@ class RepoLedgerRepository @Inject constructor(
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
                 contentHash = deliveredHash,
+                lastSentHash = if (existing.op == "delete") "" else deliveredHash,
             )
             writeAllUnlocked(all)
             true
@@ -240,6 +245,20 @@ class RepoLedgerRepository @Inject constructor(
         }
     }
 
+    /** Retire a vanished upsert without fabricating a server receipt. */
+    suspend fun markMissing(expected: RepoLedgerEntry) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            val existing = all[expected.relPath] ?: return@withLock false
+            if (existing != expected || existing.op != "upsert" || !existing.status.canTransitionTo(SyncStatus.EXPIRED)) {
+                return@withLock false
+            }
+            all[expected.relPath] = existing.copy(status = SyncStatus.EXPIRED, lastError = "local file missing")
+            writeAllUnlocked(all)
+            true
+        }
+    }
+
     /**
      * Called after a restore ([RestoreApi]): the file at [relPath] now holds exactly the
      * server's bytes, so record it as already-SENT with [serverHash] to stop the next push
@@ -255,6 +274,7 @@ class RepoLedgerRepository @Inject constructor(
                 attempts = 0,
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 contentHash = serverHash,
+                lastSentHash = serverHash,
             )
             writeAllUnlocked(all)
         }

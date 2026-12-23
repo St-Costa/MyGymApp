@@ -1,7 +1,5 @@
 package com.mygymapp.data.sync
 
-import com.mygymapp.BuildConfig
-import com.mygymapp.data.parser.MarkdownParser
 import com.mygymapp.data.repository.FileManager
 import com.mygymapp.data.util.AppLogger
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +19,7 @@ data class BackupDiffEntry(
 )
 
 /** Which section a [BackupError] is rendered under. */
-enum class BackupErrorCategory { EXERCISE, ROUTINE, SESSION }
+enum class BackupErrorCategory { EXERCISE, ROUTINE, SESSION, READINESS, SCALE, ECG, OTHER }
 
 /**
  * One file the server rejected or that failed to transfer. Shown as a red row *inside its
@@ -35,6 +33,16 @@ data class BackupError(
     /** HTTP code + any server message, or the exception summary. */
     val detail: String,
 )
+
+/** Hashes shown to the user when deciding whether to replace a server version. */
+data class BackupConflict(
+    val type: BackupRecordType,
+    val relPath: String,
+    val localHash: String,
+    val serverHash: String,
+)
+
+data class BackupResolveResult(val applied: Int, val errors: List<String>)
 
 /**
  * Structured result of a full-store backup round-trip (docs/BACKUP.md §3.7).
@@ -56,7 +64,18 @@ data class BackupVerifyReport(
     val sessionsLocal: Int = 0,
     val sessionsMatching: Int = 0,
     val sessionsChanged: List<String> = emptyList(),
+    val readinessLocal: Int = 0,
+    val readinessMatching: Int = 0,
+    val scaleLocal: Int = 0,
+    val scaleMatching: Int = 0,
+    val ecgLocal: Int = 0,
+    val ecgMatching: Int = 0,
+    val ecgServerOnly: Int = 0,
+    val ecgUnverified: Int = 0,
+    val otherLocal: Int = 0,
+    val otherMatching: Int = 0,
     val errors: List<BackupError> = emptyList(),
+    val conflicts: List<BackupConflict> = emptyList(),
     /** Wall time of the whole round-trip (manifest → pushes → read-back). */
     val elapsedMs: Long = 0,
     /** Total bytes actually uploaded this run (sum of the pushed files' sizes). */
@@ -68,7 +87,9 @@ data class BackupVerifyReport(
         get() = errors.isEmpty() &&
             exercisesMatching == exercisesLocal &&
             routinesMatching == routinesLocal &&
-            sessionsMatching == sessionsLocal
+            sessionsMatching == sessionsLocal &&
+            readinessMatching == readinessLocal && scaleMatching == scaleLocal &&
+            ecgMatching == ecgLocal && ecgUnverified == 0 && otherMatching == otherLocal
 }
 
 sealed interface BackupVerifyOutcome {
@@ -89,21 +110,7 @@ fun backupVerifyOutcomeBox(outcome: BackupVerifyOutcome): Pair<String?, BackupVe
         is BackupVerifyOutcome.Done -> null to outcome.report
     }
 
-/**
- * The full-store backup round-trip, shared by Options ("Verifica backup") and
- * the end-of-session summary. See docs/BACKUP.md §3.7:
- *
- * 1. **Diff** — `GET /v1/manifest`; compare `sha256(local)` for every exercise/routine
- *    `.md` on disk against the server's hash.
- * 2. **Push** — for each differing file: fetch the server's *previous* copy
- *    (`GET /v1/file`) for a line diffstat, then `POST /v1/repo` `op:"upsert"` directly
- *    (awaited), recording the server's per-file answer.
- * 3. **Read-back** — re-fetch the manifest, then `GET /v1/file` for each exercise/routine
- *    and compare bytes. Sessions (`history/**/*.md`) are count-only — matched by manifest
- *    hash, no per-file read-back.
- *
- * No delete, nothing synthetic.
- */
+/** Compares a fresh server manifest and optionally repairs files absent from the server. */
 @Singleton
 class BackupVerifier @Inject constructor(
     private val fileManager: FileManager,
@@ -113,238 +120,244 @@ class BackupVerifier @Inject constructor(
     private val config: SyncConfigRepository,
     private val appLogger: AppLogger,
     private val healthProbe: SyncHealthProbe,
+    private val ecgLedger: EcgSyncLedgerRepository,
+    private val repairApi: BackupRepairApi,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) {
     private companion object {
         const val TAG = "BackupVerifier"
     }
 
-    suspend fun run(onProgress: (String) -> Unit = {}): BackupVerifyOutcome = withContext(Dispatchers.IO) {
+    /** Apply explicitly selected phone versions only against the server hashes the user saw. */
+    suspend fun resolveFromPhone(
+        conflicts: List<BackupConflict>,
+        onProgress: (String) -> Unit = {},
+    ): BackupResolveResult = withContext(Dispatchers.IO) {
         RepoSyncCoordinator.withLock {
-        val startedAt = System.currentTimeMillis()
-        onProgress("Checking local files…")
-        if (!config.isConfigured()) {
-            return@withLock BackupVerifyOutcome.HardFail("Server sync not configured")
-        }
-        val serverUrl = config.serverUrl()
-        val token = config.bearerToken()
-        val appVersion = BuildConfig.VERSION_NAME
-        val preflight = healthProbe.check(serverUrl, token)
-        if (!preflight.available) {
-            return@withLock BackupVerifyOutcome.HardFail("Server unreachable: ${preflight.reason}")
-        }
-
-        val exerciseFiles = fileManager.getDir("exercises").listFiles { f -> f.extension == "md" }?.toList().orEmpty()
-        val routineFiles = fileManager.getDir("routines").listFiles { f -> f.extension == "md" }?.toList().orEmpty()
-        val sessionFiles = collectSessionFiles()
-        val repoFiles = (exerciseFiles + routineFiles).filter { it.isFile }
-        if (repoFiles.isEmpty() && sessionFiles.isEmpty()) {
-            return@withLock BackupVerifyOutcome.HardFail("Nothing to verify.")
-        }
-
-        fun cat(f: File) = f.parentFile?.name ?: ""
-        fun rel(f: File) = "${cat(f)}/${f.name}"
-        fun errCat(f: File) =
-            if (cat(f) == "exercises") BackupErrorCategory.EXERCISE else BackupErrorCategory.ROUTINE
-
-        // 1. Diff against the current manifest.
-        onProgress("Checking what is already on the server…")
-        val manifest0 = when (val m = restoreApi.fetchManifest(serverUrl, token)) {
-            is RestoreResult.Manifest -> m.entries.associate { it.relPath to it.contentHash }
-            is RestoreResult.Failure -> return@withLock BackupVerifyOutcome.HardFail("Manifest not retrieved: ${m.reason}")
-            else -> return@withLock BackupVerifyOutcome.HardFail("Unexpected server response (manifest).")
-        }
-
-        data class Local(val file: File, val bytes: ByteArray, val hash: String)
-        val locals = repoFiles.map {
-            val b = it.readBytes()
-            Local(it, b, repoLedgerRepository.hashOf(b))
-        }
-        val expectedRows = repoLedgerRepository.getAll().associateBy { it.relPath }
-        val toPush = locals.filter { manifest0[rel(it.file)] != it.hash }
-
-        // 2. Push the diffs in ONE bulk request (one server-side git commit). First
-        //    batch-fetch the server's previous copies for the line diffstats.
-        val exEntries = mutableListOf<BackupDiffEntry>()
-        val rtEntries = mutableListOf<BackupDiffEntry>()
-        val errors = mutableListOf<BackupError>()
-        val pushedRel = mutableSetOf<String>()
-        var bytesUploaded = 0L
-
-        onProgress(if (toPush.isEmpty()) "No new files to send…" else "Preparing ${toPush.size} files to send…")
-        val changedOnServer = toPush.map { rel(it.file) }.filter { manifest0.containsKey(it) }
-        val prevBytes: Map<String, ByteArray> = if (changedOnServer.isEmpty()) emptyMap() else
-            when (val f = restoreApi.fetchFiles(serverUrl, token, changedOnServer)) {
-                is RestoreResult.Files -> f.files.mapNotNull { bf -> bf.bytes?.let { bf.relPath to it } }.toMap()
-                else -> emptyMap() // couldn't fetch — every changed file shows as all-added
-            }
-
-        if (toPush.isNotEmpty()) {
-            onProgress("Sending ${toPush.size} files to the server…")
-            val tmpDir = File(appContext.cacheDir, "repo-verify-${System.nanoTime()}").apply { mkdirs() }
-            try {
-                val bulkEntries = toPush.map { l ->
-                    val t = File(tmpDir, l.file.name).apply { writeBytes(l.bytes) }
-                    RepoBulkEntry(rel(l.file), "upsert", l.hash, t)
+            if (!config.isConfigured()) return@withLock BackupResolveResult(0, listOf("Server sync not configured"))
+            val serverUrl = config.serverUrl()
+            val token = config.bearerToken()
+            val preflight = healthProbe.check(serverUrl, token)
+            if (!preflight.available) return@withLock BackupResolveResult(0, listOf("Server unreachable: ${preflight.reason}"))
+            val inventory = collectBackupInventory(fileManager.root, ecgLedger.getAll()).associateBy { it.type to it.relPath }
+            val repoRows = repoLedgerRepository.getAll().associateBy { it.relPath }
+            val errors = mutableListOf<String>()
+            var applied = 0
+            for ((index, conflict) in conflicts.withIndex()) {
+                onProgress("Resolving ${index + 1}/${conflicts.size}…")
+                val record = inventory[conflict.type to conflict.relPath]
+                if (record == null) {
+                    errors += "${conflict.relPath}: file is no longer available"
+                    continue
                 }
-                when (val outcome = SyncRequestContext.with(preflight) {
-                    repoSyncApi.postBulk(serverUrl, token, appVersion, bulkEntries)
-                }) {
-                    is RepoBulkOutcome.Applied -> {
-                        val byRel = toPush.associateBy { rel(it.file) }
-                        for (r in outcome.results) {
-                            val l = byRel[r.relPath] ?: continue
-                            if (r.isSuccess) {
-                                pushedRel += r.relPath
-                                bytesUploaded += l.bytes.size
-                                val prev = prevBytes[r.relPath] ?: ByteArray(0)
-                                val diffstat = lineDiffStat(prev, l.bytes)
-                                val entry = BackupDiffEntry(displayName(l.file, l.bytes), diffstat.first, diffstat.second)
-                                if (cat(l.file) == "exercises") exEntries += entry else rtEntries += entry
-                            } else {
-                                errors += BackupError(errCat(l.file), l.file.name, (r.error ?: "error").take(160))
-                                appLogger.w(TAG, "push failed ${l.file.name}: ${r.error}")
+                if (repoRows[conflict.relPath]?.op == "delete") {
+                    errors += "${conflict.relPath}: a deletion is pending"
+                    continue
+                }
+                val bytes = try { record.file.readBytes() } catch (e: java.io.IOException) {
+                    errors += "${conflict.relPath}: ${e.message}"
+                    continue
+                }
+                if (repoLedgerRepository.hashOf(bytes) != conflict.localHash) {
+                    errors += "${conflict.relPath}: phone file changed; check again"
+                    continue
+                }
+                val failure = if (record.type in setOf(BackupRecordType.EXERCISE, BackupRecordType.ROUTINE, BackupRecordType.OTHER)) {
+                    val temp = File.createTempFile("backup-resolve-", ".tmp", appContext.cacheDir)
+                    try {
+                        temp.writeBytes(bytes)
+                        when (val result = SyncRequestContext.with(preflight) {
+                            repoSyncApi.postBulk(serverUrl, token, com.mygymapp.BuildConfig.VERSION_NAME,
+                                listOf(RepoBulkEntry(record.relPath, "upsert", conflict.localHash, temp,
+                                    conflict.serverHash, mustExist = true)))
+                        }) {
+                            is RepoBulkOutcome.Failure -> result.reason
+                            is RepoBulkOutcome.Applied -> {
+                                val item = result.results.singleOrNull()
+                                if (item != null && item.relPath == record.relPath && item.isSuccess) null
+                                else item?.error ?: "Invalid server receipt"
                             }
                         }
-                    }
-                    is RepoBulkOutcome.Failure -> {
-                        for (l in toPush) errors += BackupError(errCat(l.file), l.file.name, outcome.reason.take(160))
-                        appLogger.w(TAG, "bulk push failed: ${outcome.reason}")
+                    } finally { temp.delete() }
+                } else {
+                    when (val result = SyncRequestContext.with(preflight) {
+                        repairApi.post(serverUrl, token, record, bytes, baseHash = conflict.serverHash)
+                    }) {
+                        is SyncResult.Success -> null
+                        is SyncResult.Failure -> result.reason
                     }
                 }
-            } finally {
-                tmpDir.deleteRecursively()
+                if (failure == null) applied++ else errors += "${conflict.relPath}: $failure"
             }
+            appLogger.i(TAG, "Conflict resolution requested=${conflicts.size}, applied=$applied, errors=${errors.size}")
+            BackupResolveResult(applied, errors)
         }
+    }
 
-        // Keep the local ledger in step with the server for files we just pushed OK.
-        runCatching {
-            for (l in toPush) if (rel(l.file) in pushedRel) {
-                expectedRows[rel(l.file)]?.takeIf { it.op == "upsert" && it.contentHash == l.hash }
-                    ?.let { repoLedgerRepository.markSent(it, l.hash) }
-            }
-        }
+    suspend fun run(
+        repair: Boolean = false,
+        onProgress: (String) -> Unit = {},
+    ): BackupVerifyOutcome = withContext(Dispatchers.IO) {
+        RepoSyncCoordinator.withLock {
+            try {
+                val startedAt = System.currentTimeMillis()
+                if (!config.isConfigured()) return@withLock BackupVerifyOutcome.HardFail("Server sync not configured")
+                val serverUrl = config.serverUrl()
+                val token = config.bearerToken()
+                onProgress("Checking connection…")
+                val preflight = healthProbe.check(serverUrl, token)
+                if (!preflight.available) return@withLock BackupVerifyOutcome.HardFail("Server unreachable: ${preflight.reason}")
 
-        // 3. Re-fetch the manifest, verify exercise/routine bytes, count sessions.
-        onProgress("Re-reading and verifying sent files…")
-        val manifest1 = when (val m = restoreApi.fetchManifest(serverUrl, token)) {
-            is RestoreResult.Manifest -> m.entries.associate { it.relPath to it.contentHash }
-            is RestoreResult.Failure -> return@withLock BackupVerifyOutcome.HardFail(
-                "Push done but verification manifest not retrieved: ${m.reason}"
-            )
-            else -> return@withLock BackupVerifyOutcome.HardFail("Unexpected server response (manifest).")
-        }
+                onProgress("Checking local files…")
+                val root = fileManager.root
+                val ecgRows = ecgLedger.getAll()
+                val records = collectBackupInventory(root, ecgRows)
+                if (records.isEmpty() && ecgRows.none {
+                        it.isRelevantEcgReceipt() || it.status == SyncStatus.PENDING || it.status == SyncStatus.FAILED
+                    }
+                ) {
+                    return@withLock BackupVerifyOutcome.HardFail("Nothing to verify")
+                }
+                val repoRows = repoLedgerRepository.getAll().associateBy { it.relPath }
 
-        // Read every exercise/routine back in ONE batch request and compare bytes.
-        val readBack: Map<String, ByteArray> =
-            when (val f = restoreApi.fetchFiles(serverUrl, token, locals.map { rel(it.file) })) {
-                is RestoreResult.Files -> f.files.mapNotNull { bf -> bf.bytes?.let { bf.relPath to it } }.toMap()
-                is RestoreResult.Failure -> return@withLock BackupVerifyOutcome.HardFail(
-                    "Push done but read-back failed: ${f.reason}"
+                onProgress("Comparing with the server…")
+                fun manifest(): RestoreResult = restoreApi.fetchManifest(serverUrl, token, fresh = true)
+                val first = when (val result = manifest()) {
+                    is RestoreResult.Manifest -> result.entries.associate { it.relPath to it.contentHash }
+                    is RestoreResult.Failure -> return@withLock BackupVerifyOutcome.HardFail("Manifest not retrieved: ${result.reason}")
+                    else -> return@withLock BackupVerifyOutcome.HardFail("Unexpected manifest response")
+                }
+                val failures = mutableMapOf<String, String>()
+                var bytesUploaded = 0L
+                var attempted = 0
+                var repaired = 0
+                for ((index, record) in records.withIndex()) {
+                    onProgress("Checking ${index + 1}/${records.size}…")
+                    val bytes = try { record.file.readBytes() } catch (e: java.io.IOException) {
+                        failures[record.relPath] = "Cannot read local file: ${e.message}"
+                        continue
+                    }
+                    if (compareBackupHash(repoLedgerRepository.hashOf(bytes), first[record.relPath]) != BackupComparison.MISSING) continue
+                    if (record.type == BackupRecordType.SESSION && first.keys.any {
+                            it != record.relPath && it.matches(Regex("""\d{4}/\d{2}/[^/]+_${Regex.escape(record.id)}\.md"""))
+                        }
+                    ) {
+                        failures[record.relPath] = "A session with the same ID exists at another server path"
+                        continue
+                    }
+                    if (!repair) continue
+                    if (repoRows[record.relPath]?.op == "delete") {
+                        failures[record.relPath] = "Local deletion is pending; file was not restored"
+                        continue
+                    }
+                    onProgress("Repairing ${++attempted} missing files…")
+                    when (val result = SyncRequestContext.with(preflight) {
+                        repairApi.post(serverUrl, token, record, bytes)
+                    }) {
+                        is SyncResult.Success -> { repaired++; bytesUploaded += result.bytesSent }
+                        is SyncResult.Failure -> failures[record.relPath] = result.reason
+                    }
+                }
+                val finalManifest = if (attempted > 0) {
+                    onProgress("Verifying repaired files…")
+                    when (val result = manifest()) {
+                        is RestoreResult.Manifest -> result.entries.associate { it.relPath to it.contentHash }
+                        is RestoreResult.Failure -> return@withLock BackupVerifyOutcome.HardFail("Repair attempted, but verification failed: ${result.reason}")
+                        else -> return@withLock BackupVerifyOutcome.HardFail("Unexpected verification response")
+                    }
+                } else first
+
+                fun category(type: BackupRecordType): BackupErrorCategory = when (type) {
+                    BackupRecordType.EXERCISE -> BackupErrorCategory.EXERCISE
+                    BackupRecordType.ROUTINE -> BackupErrorCategory.ROUTINE
+                    BackupRecordType.SESSION -> BackupErrorCategory.SESSION
+                    BackupRecordType.READINESS -> BackupErrorCategory.READINESS
+                    BackupRecordType.SCALE -> BackupErrorCategory.SCALE
+                    BackupRecordType.ECG -> BackupErrorCategory.ECG
+                    BackupRecordType.OTHER -> BackupErrorCategory.OTHER
+                }
+                val errors = mutableListOf<BackupError>()
+                val conflicts = mutableListOf<BackupConflict>()
+                val local = mutableMapOf<BackupRecordType, Int>()
+                val matching = mutableMapOf<BackupRecordType, Int>()
+                for (record in records) {
+                    local[record.type] = (local[record.type] ?: 0) + 1
+                    var localHash: String? = null
+                    val comparison = try {
+                        val computed = repoLedgerRepository.hashOf(record.file.readBytes())
+                        localHash = computed
+                        compareBackupHash(computed, finalManifest[record.relPath])
+                    } catch (e: java.io.IOException) {
+                        failures[record.relPath] = "Cannot read local file: ${e.message}"
+                        null
+                    }
+                    if (comparison == BackupComparison.MATCH && record.relPath !in failures) {
+                        matching[record.type] = (matching[record.type] ?: 0) + 1
+                    } else {
+                        if (comparison == BackupComparison.CONFLICT && record.relPath !in failures) {
+                            conflicts += BackupConflict(record.type, record.relPath, localHash!!, finalManifest.getValue(record.relPath))
+                        }
+                        val detail = failures[record.relPath] ?: when (comparison) {
+                            BackupComparison.MISSING -> "Missing from server"
+                            BackupComparison.CONFLICT -> "Conflict: server content differs; no overwrite"
+                            else -> "Could not verify"
+                        }
+                        errors += BackupError(category(record.type), record.file.name, detail)
+                    }
+                }
+                ecgRows.filter {
+                    (it.status == SyncStatus.PENDING || it.status == SyncStatus.FAILED) &&
+                        !File(root, it.relPath).isFile
+                }.forEach { row ->
+                    errors += BackupError(BackupErrorCategory.ECG, row.sessionId,
+                        "Queued ECG is missing from the phone; cannot repair")
+                }
+                var ecgServerOnly = 0
+                var ecgUnverified = 0
+                ecgRows.filter { it.isRelevantEcgReceipt() && !File(root, it.relPath).isFile }.forEach { row ->
+                    val serverHash = finalManifest[row.relPath]
+                    when {
+                        serverHash == null -> errors += BackupError(BackupErrorCategory.ECG, row.sessionId,
+                            "Missing on server and no longer on phone; cannot repair")
+                        row.rawContentHash.isBlank() -> { ecgServerOnly++; ecgUnverified++ }
+                        serverHash == row.rawContentHash -> ecgServerOnly++
+                        else -> errors += BackupError(BackupErrorCategory.ECG, row.sessionId,
+                            "Server content differs and the phone copy is gone; cannot repair")
+                    }
+                }
+                fun total(type: BackupRecordType) = local[type] ?: 0
+                fun aligned(type: BackupRecordType) = matching[type] ?: 0
+                val report = BackupVerifyReport(
+                    exercisesLocal = total(BackupRecordType.EXERCISE), exercisesMatching = aligned(BackupRecordType.EXERCISE),
+                    routinesLocal = total(BackupRecordType.ROUTINE), routinesMatching = aligned(BackupRecordType.ROUTINE),
+                    sessionsLocal = total(BackupRecordType.SESSION), sessionsMatching = aligned(BackupRecordType.SESSION),
+                    readinessLocal = total(BackupRecordType.READINESS), readinessMatching = aligned(BackupRecordType.READINESS),
+                    scaleLocal = total(BackupRecordType.SCALE), scaleMatching = aligned(BackupRecordType.SCALE),
+                    ecgLocal = total(BackupRecordType.ECG), ecgMatching = aligned(BackupRecordType.ECG),
+                    ecgServerOnly = ecgServerOnly, ecgUnverified = ecgUnverified,
+                    otherLocal = total(BackupRecordType.OTHER), otherMatching = aligned(BackupRecordType.OTHER),
+                    errors = errors, conflicts = conflicts,
+                    elapsedMs = System.currentTimeMillis() - startedAt, bytesUploaded = bytesUploaded,
                 )
-                else -> return@withLock BackupVerifyOutcome.HardFail("Unexpected server response (read-back).")
+                appLogger.i(TAG, "Backup ${if (repair) "repair" else "check"}: local=${records.size}, attempted=$attempted, repaired=$repaired, errors=${errors.size}, elapsedMs=${report.elapsedMs}, bytes=$bytesUploaded")
+                BackupVerifyOutcome.Done(report)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appLogger.e(TAG, "Backup verification failed", e)
+                BackupVerifyOutcome.HardFail("Backup check failed: ${e.message ?: "unknown error"}")
             }
-
-        var exMatching = 0
-        var rtMatching = 0
-        for (l in locals) {
-            val relPath = rel(l.file)
-            val serverHash = manifest1[relPath]
-            val ok = when {
-                serverHash == null -> {
-                    errors += BackupError(errCat(l.file), l.file.name, "absent from manifest after push"); false
-                }
-                serverHash != l.hash -> {
-                    errors += BackupError(errCat(l.file), l.file.name, "server hash differs from local"); false
-                }
-                else -> {
-                    val got = readBack[relPath]
-                    if (got != null && got.contentEquals(l.bytes)) true
-                    else {
-                        errors += BackupError(
-                            errCat(l.file), l.file.name,
-                            if (got == null) "absent from batch read-back" else "read-back not identical",
-                        )
-                        false
-                    }
-                }
-            }
-            if (ok) { if (cat(l.file) == "exercises") exMatching++ else rtMatching++ }
-        }
-
-        // Sessions — count-only, matched by manifest hash.
-        onProgress("Checking sessions…")
-        val sessionLocalByRel = sessionFiles.associate { f ->
-            sessionRel(f) to repoLedgerRepository.hashOf(f.readBytes())
-        }
-        var sessionsMatching = 0
-        val sessionsChanged = mutableListOf<String>()
-        for ((relPath, localHash) in sessionLocalByRel) {
-            if (manifest1[relPath] == localHash) sessionsMatching++
-            else sessionsChanged += relPath.substringAfterLast('/').removeSuffix(".md")
-        }
-
-        val exLocal = locals.count { cat(it.file) == "exercises" }
-        val rtLocal = locals.count { cat(it.file) == "routines" }
-        val report = BackupVerifyReport(
-            exercises = exEntries.sortedBy { it.displayName.lowercase() },
-            routines = rtEntries.sortedBy { it.displayName.lowercase() },
-            exercisesLocal = exLocal,
-            exercisesMatching = exMatching,
-            routinesLocal = rtLocal,
-            routinesMatching = rtMatching,
-            sessionsLocal = sessionFiles.size,
-            sessionsMatching = sessionsMatching,
-            sessionsChanged = sessionsChanged.sorted(),
-            errors = errors,
-            elapsedMs = System.currentTimeMillis() - startedAt,
-            bytesUploaded = bytesUploaded,
-        )
-        if (errors.isNotEmpty()) {
-            appLogger.w(TAG, "verify finished with ${errors.size} error(s): " +
-                errors.joinToString("; ") { "${it.fileName} -> ${it.detail}" })
-        } else {
-            appLogger.i(TAG, "verify OK: ${exEntries.size} esercizi + ${rtEntries.size} routine inviati, " +
-                "$sessionsMatching/${sessionFiles.size} sessioni allineate")
-        }
-        BackupVerifyOutcome.Done(report)
         }
     }
 
-    // ── helpers ──────────────────────────────────────────────────────────────
-
-    private fun collectSessionFiles(): List<File> {
-        val history = File(fileManager.root, "history")
-        if (!history.isDirectory) return emptyList()
-        return history.walkTopDown()
-            .filter { it.isFile && it.extension == "md" }
-            .filterNot { it.path.contains("/_") } // skip _stats, _idx, _gitgraph
-            .toList()
-    }
-
-    /** relPath of a session as the server keys it: `YYYY/MM/<file>.md`. */
-    private fun sessionRel(f: File): String {
-        val month = f.parentFile?.name ?: ""
-        val year = f.parentFile?.parentFile?.name ?: ""
-        return "$year/$month/${f.name}"
-    }
-
-    /** `name:` from the frontmatter, else the filename de-slugged (id stripped). */
-    private fun displayName(file: File, bytes: ByteArray): String {
-        val fromYaml = runCatching {
-            MarkdownParser.parse(String(bytes)).frontmatter["name"]?.toString()?.trim()
-        }.getOrNull()
-        if (!fromYaml.isNullOrBlank()) return fromYaml
-        // "calf-raise-ex-7ca58254.md" -> "calf raise"
-        return file.name
-            .removeSuffix(".md")
-            .replace(Regex("""-(ex|rt)-[0-9a-f]{8}$"""), "")
-            .replace('-', ' ')
-            .trim()
-            .ifBlank { file.name.removeSuffix(".md") }
-    }
 
 }
+
+/** Ghost sessions are deliberately discarded; expired real recordings need an explicit report. */
+internal fun EcgSyncLedgerEntry.isRelevantEcgReceipt(): Boolean =
+    status == SyncStatus.SENT || (status == SyncStatus.EXPIRED &&
+        !lastError.contains("ghost session", ignoreCase = true) &&
+        !lastError.contains("ecg file and session not found", ignoreCase = true))
 
 /**
  * git-style line diffstat between [old] and [new] bytes: a line present in old but not new

@@ -24,6 +24,8 @@ data class RepoBulkEntry(
     val op: String,
     val contentHash: String,
     val file: File?,
+    val baseHash: String = "",
+    val mustExist: Boolean = false,
 )
 
 /** One `results[]` item from `POST /v1/repo/bulk`, in the same order as the request entries. */
@@ -34,7 +36,7 @@ data class RepoBulkResult(
     /** Non-null only when [status] is `"error"`. */
     val error: String?,
 ) {
-    val isSuccess: Boolean get() = status != "error"
+    val isSuccess: Boolean get() = status in setOf("stored", "duplicate", "deleted", "already_absent")
 }
 
 /** Outcome of one `POST /v1/repo/bulk` chunk. */
@@ -167,6 +169,8 @@ class RepoSyncApi @Inject constructor() {
                     put("relPath", e.relPath)
                     put("op", e.op)
                     put("contentHash", e.contentHash)
+                    put("baseHash", e.baseHash)
+                    put("mustExist", e.mustExist)
                     put("appVersion", appVersion)
                     put("clientSentAt", Instant.now().toString())
                 })
@@ -198,7 +202,7 @@ class RepoSyncApi @Inject constructor() {
             SyncUrlValidator.errorFor(serverUrl)?.let {
                 return RepoBulkOutcome.Failure(it)
             }
-            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "repo", "bulk")
+            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "sync-safe", "repo", "bulk")
                 ?: return RepoBulkOutcome.Failure("Invalid URL")
             val request = Request.Builder()
                 .url(url)

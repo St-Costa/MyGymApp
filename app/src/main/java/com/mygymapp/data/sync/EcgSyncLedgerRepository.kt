@@ -88,9 +88,14 @@ class EcgSyncLedgerRepository @Inject constructor(
                 lastError = fields["lastError"] as? String ?: "",
                 contentHash = fields["contentHash"] as? String ?: "",
                 enqueuedAt = fields["enqueuedAt"] as? String ?: "",
+                rawContentHash = fields["rawContentHash"] as? String ?: "",
             )
         }
         return result
+    }
+
+    suspend fun getAll(): List<EcgSyncLedgerEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock { readAllUnlocked().values.toList() }
     }
 
     suspend fun getPending(): List<EcgSyncLedgerEntry> = withContext(Dispatchers.IO) {
@@ -113,6 +118,7 @@ class EcgSyncLedgerRepository @Inject constructor(
             sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
             sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
             sb.appendLine("    enqueuedAt: \"${escapeLedgerString(entry.enqueuedAt)}\"")
+            sb.appendLine("    rawContentHash: \"${escapeLedgerString(entry.rawContentHash)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -121,6 +127,7 @@ class EcgSyncLedgerRepository @Inject constructor(
     suspend fun enqueue(id: String, relPath: String, compressedBytes: ByteArray) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
+            val existing = all[id]
             all[id] = EcgSyncLedgerEntry(
                 sessionId = id,
                 relPath = relPath,
@@ -128,12 +135,38 @@ class EcgSyncLedgerRepository @Inject constructor(
                 attempts = 0,
                 contentHash = hashOf(compressedBytes),
                 enqueuedAt = LocalDateTime.now().toString(),
+                rawContentHash = existing?.takeIf { it.relPath == relPath }?.rawContentHash.orEmpty(),
             )
             writeAllUnlocked(all)
         }
     }
 
-    suspend fun markSent(expected: EcgSyncLedgerEntry, deliveredHash: String = expected.contentHash) = withContext(Dispatchers.IO) {
+    /** Preserve active receipts while a manual scan runs alongside the ECG worker. */
+    suspend fun ensureQueued(id: String, relPath: String, rawBytes: ByteArray) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            val existing = all[id]
+            if (existing?.relPath == relPath &&
+                (existing.status == SyncStatus.PENDING || existing.status == SyncStatus.FAILED ||
+                    (existing.status == SyncStatus.SENT && existing.rawContentHash == hashOf(rawBytes)))
+            ) return@withLock
+            all[id] = EcgSyncLedgerEntry(
+                sessionId = id,
+                relPath = relPath,
+                status = SyncStatus.PENDING,
+                contentHash = hashOf(rawBytes),
+                enqueuedAt = LocalDateTime.now().toString(),
+                rawContentHash = existing?.takeIf { it.relPath == relPath }?.rawContentHash.orEmpty(),
+            )
+            writeAllUnlocked(all)
+        }
+    }
+
+    suspend fun markSent(
+        expected: EcgSyncLedgerEntry,
+        deliveredHash: String = expected.contentHash,
+        rawContentHash: String = "",
+    ) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val id = expected.sessionId
             val all = readAllUnlocked()
@@ -146,6 +179,7 @@ class EcgSyncLedgerRepository @Inject constructor(
                 lastAttemptAt = LocalDateTime.now().toString(),
                 lastError = "",
                 contentHash = deliveredHash,
+                rawContentHash = rawContentHash,
             )
             writeAllUnlocked(all)
             true

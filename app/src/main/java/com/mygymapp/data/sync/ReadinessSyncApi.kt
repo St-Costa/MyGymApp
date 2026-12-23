@@ -36,11 +36,13 @@ class ReadinessSyncApi @Inject constructor() {
         stepsDaysSpanned: Int? = null,
         stepsPreviousDay: Long? = null,
         sleepQuality: Int? = null,
+        baseHash: String = "",
     ): SyncResult {
         val envelope = JSONObject().apply {
             put("eventId", eventId)
             put("relPath", relPath)
             put("contentHash", contentHash)
+            put("baseHash", baseHash)
             put("appVersion", appVersion)
             put("clientSentAt", Instant.now().toString())
             // Also present in the attached file's frontmatter; duplicated here so the
@@ -77,18 +79,16 @@ class ReadinessSyncApi @Inject constructor() {
             )
             .build()
 
-        val request = Request.Builder()
-            .url("$serverUrl/v1/readiness")
-            .header("Authorization", "Bearer $bearerToken")
-            .post(body)
-            .build()
-
         return try {
+            SyncUrlValidator.errorFor(serverUrl)?.let { return SyncResult.Failure(it) }
+            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "sync-safe", "readiness")
+                ?: return SyncResult.Failure("Invalid URL")
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer $bearerToken").post(body).build()
             client.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
-                    val status = runCatching {
-                        JSONObject(response.body?.string().orEmpty()).optString("status", "stored")
-                    }.getOrDefault("stored")
+                    val status = parseSyncReceipt(response.body?.string().orEmpty(), "eventId", eventId)
+                        ?: return SyncResult.Failure("Invalid server receipt")
                     SyncResult.Success(status)
                 } else {
                     SyncResult.Failure("HTTP ${response.code}: ${response.body?.string()?.take(200)}")

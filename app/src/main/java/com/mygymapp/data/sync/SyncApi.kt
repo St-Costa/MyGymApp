@@ -55,11 +55,13 @@ class SyncApi @Inject constructor() {
         contentHash: String,
         appVersion: String,
         file: File,
+        baseHash: String = "",
     ): SyncResult {
         val envelope = JSONObject().apply {
             put("sessionId", sessionId)
             put("relPath", relPath)
             put("contentHash", contentHash)
+            put("baseHash", baseHash)
             put("appVersion", appVersion)
             put("clientSentAt", Instant.now().toString())
         }.toString()
@@ -88,7 +90,7 @@ class SyncApi @Inject constructor() {
             // URL building INSIDE the try: a malformed serverUrl must come back as a
             // clean Failure, never as an IllegalArgumentException escaping the worker.
             SyncUrlValidator.errorFor(serverUrl)?.let { return SyncResult.Failure(it) }
-            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "sessions")
+            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "sync-safe", "sessions")
                 ?: return SyncResult.Failure("Invalid URL")
             val request = Request.Builder()
                 .url(url)
@@ -98,9 +100,8 @@ class SyncApi @Inject constructor() {
             client.newCall(request).execute().use { response ->
                 val durationMs = System.currentTimeMillis() - startedAt
                 if (response.isSuccessful) {
-                    val status = runCatching {
-                        JSONObject(response.body?.string().orEmpty()).optString("status", "stored")
-                    }.getOrDefault("stored")
+                    val status = parseSyncReceipt(response.body?.string().orEmpty(), "sessionId", sessionId)
+                        ?: return SyncResult.Failure("Invalid server receipt")
                     SyncResult.Success(status, bytesSent = bytesSent, durationMs = durationMs)
                 } else {
                     SyncResult.Failure("HTTP ${response.code}: ${response.body?.string()?.take(200)}")

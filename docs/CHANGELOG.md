@@ -2,6 +2,10 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 215 — Invio incrementale e verifica sicura del backup
+
+Send conserva le ricevute e accoda solo file nuovi o modificati, mostrando code, errori e tempi. L'app e il server confrontano l'ultimo hash confermato prima di aggiornare o cancellare; i conflitti non sovrascrivono dati e possono essere risolti esplicitamente scegliendo la copia del telefono o ripristinando quella del server. Verify & Repair richiede un manifest ricalcolato, verifica sessioni, esercizi, routine, readiness, pesate ed ECG e ripristina solo file mancanti tramite creazione condizionale; segnala gli ECG senza copia locale non verificabili o mancanti. Le ricevute ECG nuove conservano anche l'hash non compresso. Il server controlla l'esistenza dei file grezzi prima di rispondere duplicate, protegge tombstone e scritture concorrenti; restore non sovrascrive se non riesce a salvare la copia precedente. Richiede l'aggiornamento coordinato del server prima dell'app. Rimossi anche i divisori orizzontali tra set nelle schermate forza e stretching.
+
 ## Fix — Backup di fine sessione: l'ultima sessione risultava sempre non inviata
 
 Il controllo backup del riepilogo partiva all'apertura della schermata, in parallelo all'upload della sessione fatto da `SyncWorker`, e leggeva il manifest del server prima che la sessione arrivasse: il box segnava sempre "N-1/N sessioni allineate" con la sessione appena finita fra le diverse (log del 15 e 16/12: sessione `stored` e verifica nello stesso secondo; il manifest letto dopo conteneva tutte le 55 sessioni con hash identico). Ora `SessionProgressViewModel` aspetta, fino a 60 s, che la riga del ledger di quella sessione sia `SENT` o `FAILED` prima di avviare `BackupVerifier`. Aggiunto test su `SessionSyncStatus.isSettled`.

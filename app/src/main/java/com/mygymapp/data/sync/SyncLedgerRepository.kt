@@ -90,6 +90,7 @@ class SyncLedgerRepository @Inject constructor(
                 lastAttemptAt = fields["lastAttemptAt"] as? String ?: "",
                 lastError = fields["lastError"] as? String ?: "",
                 contentHash = fields["contentHash"] as? String ?: "",
+                lastSentHash = fields["lastSentHash"] as? String ?: "",
                 bytesSent = (fields["bytesSent"] as? Number)?.toLong() ?: 0L,
                 durationMs = (fields["durationMs"] as? Number)?.toLong() ?: 0L,
                 serverStatus = fields["serverStatus"] as? String ?: "",
@@ -128,6 +129,7 @@ class SyncLedgerRepository @Inject constructor(
             sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
             sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
             sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
+            sb.appendLine("    lastSentHash: \"${escapeLedgerString(entry.lastSentHash)}\"")
             sb.appendLine("    bytesSent: ${entry.bytesSent}")
             sb.appendLine("    durationMs: ${entry.durationMs}")
             sb.appendLine("    serverStatus: \"${escapeLedgerString(entry.serverStatus)}\"")
@@ -144,12 +146,14 @@ class SyncLedgerRepository @Inject constructor(
     suspend fun enqueue(sessionId: String, relPath: String, file: File) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
+            val existing = all[sessionId]
             all[sessionId] = SyncLedgerEntry(
                 sessionId = sessionId,
                 relPath = relPath,
                 status = SyncStatus.PENDING,
                 attempts = 0,
                 contentHash = hashOf(file),
+                lastSentHash = existing?.takeIf { it.relPath == relPath }?.confirmedHash().orEmpty(),
             )
             writeAllUnlocked(all)
         }
@@ -170,6 +174,7 @@ class SyncLedgerRepository @Inject constructor(
                 all[sessionId] = existing.copy(
                     status = SyncStatus.PENDING,
                     contentHash = currentHash,
+                    lastSentHash = existing.confirmedHash(),
                 )
                 writeAllUnlocked(all)
             }
@@ -177,13 +182,32 @@ class SyncLedgerRepository @Inject constructor(
     }
 
     /** Recover a durable registered session after a kill between save and enqueue. */
+    /** Scan a batch under one lock and write the ledger only when it changes. */
+    suspend fun ensureAllQueued(files: List<Triple<String, String, File>>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            var changed = false
+            for ((id, relPath, file) in files) {
+                if (!file.isFile) continue
+                val hash = hashOf(file)
+                val existing = all[id]
+                if (existing?.contentHash == hash && existing.relPath == relPath && existing.status != SyncStatus.EXPIRED) continue
+                all[id] = SyncLedgerEntry(sessionId = id, relPath = relPath, contentHash = hash,
+                    lastSentHash = existing?.takeIf { it.relPath == relPath }?.confirmedHash().orEmpty())
+                changed = true
+            }
+            if (changed) writeAllUnlocked(all)
+        }
+    }
+
     suspend fun ensureQueued(sessionId: String, relPath: String, file: File) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
             val hash = hashOf(file)
             val existing = all[sessionId]
-            if (existing?.contentHash == hash && existing.relPath == relPath) return@withLock
-            all[sessionId] = SyncLedgerEntry(sessionId = sessionId, relPath = relPath, contentHash = hash)
+            if (existing?.contentHash == hash && existing.relPath == relPath && existing.status != SyncStatus.EXPIRED) return@withLock
+            all[sessionId] = SyncLedgerEntry(sessionId = sessionId, relPath = relPath, contentHash = hash,
+                lastSentHash = existing?.takeIf { it.relPath == relPath }?.confirmedHash().orEmpty())
             writeAllUnlocked(all)
         }
     }
@@ -207,6 +231,7 @@ class SyncLedgerRepository @Inject constructor(
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
                 contentHash = deliveredHash,
+                lastSentHash = deliveredHash,
                 bytesSent = bytesSent,
                 durationMs = durationMs,
                 serverStatus = serverStatus,
@@ -273,7 +298,7 @@ class SyncLedgerRepository @Inject constructor(
         mutex.withLock {
             val all = readAllUnlocked()
             val reset = all.mapValues { (_, e) ->
-                if (e.status == SyncStatus.EXPIRED) e else e.copy(status = SyncStatus.PENDING)
+                if (e.status == SyncStatus.EXPIRED) e else e.copy(status = SyncStatus.PENDING, lastSentHash = e.confirmedHash())
             }
             writeAllUnlocked(reset)
         }

@@ -86,6 +86,19 @@ class ReadinessSyncWorker @AssistedInject constructor(
                     continue
                 }
                 val currentHash = ledger.hashOf(file)
+                val snapshotEvent = try {
+                    readinessRepository.fromMarkdown(file.readText(), entry.sessionId)
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    ledger.markFailed(entry, "cannot parse snapshot: ${e.message}")
+                    anyFailure = true
+                    continue
+                }
+                if (snapshotEvent.id != entry.sessionId) {
+                    ledger.markFailed(entry, "readiness ID does not match the queued file")
+                    anyFailure = true
+                    continue
+                }
 
                 when (val result = SyncRequestContext.with(preflight) { api.postReadiness(
                     serverUrl = serverUrl,
@@ -95,10 +108,11 @@ class ReadinessSyncWorker @AssistedInject constructor(
                     contentHash = currentHash,
                     appVersion = BuildConfig.VERSION_NAME,
                     file = file,
-                    stepsAvgPerDay = event.stepsAvgPerDay,
-                    stepsDaysSpanned = event.stepsDaysSpanned,
-                    stepsPreviousDay = event.stepsPreviousDay,
-                    sleepQuality = event.sleepQuality,
+                    stepsAvgPerDay = snapshotEvent.stepsAvgPerDay,
+                    stepsDaysSpanned = snapshotEvent.stepsDaysSpanned,
+                    stepsPreviousDay = snapshotEvent.stepsPreviousDay,
+                    sleepQuality = snapshotEvent.sleepQuality,
+                    baseHash = entry.lastSentHash,
                 ) }) {
                     is SyncResult.Success -> {
                         if (!ledger.markSent(entry, currentHash)) anyFailure = true

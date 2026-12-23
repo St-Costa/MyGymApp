@@ -92,6 +92,7 @@ class ScaleWeighInSyncWorker @AssistedInject constructor(
                     contentHash = currentHash,
                     appVersion = BuildConfig.VERSION_NAME,
                     file = file,
+                    baseHash = entry.lastSentHash,
                 ) }) {
                     is SyncResult.Success -> {
                         if (!ledger.markSent(entry, currentHash)) anyFailure = true

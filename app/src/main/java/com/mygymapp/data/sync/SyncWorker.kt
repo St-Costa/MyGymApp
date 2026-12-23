@@ -68,10 +68,10 @@ class SyncWorker @AssistedInject constructor(
 
         // The source file is durable before enqueue; a process death in between
         // must not orphan a registered session forever. Respect the sync gate above.
-        for (session in workoutRepository.getAllCompletedSessions().filter { it.sessionRpe != null }) {
-            val file = workoutRepository.fileFor(session)
-            if (file.exists()) ledger.ensureQueued(session.id, workoutRepository.relPathFor(session), file)
-        }
+        val registered = workoutRepository.getAllCompletedSessions().filter { it.sessionRpe != null }
+        ledger.ensureAllQueued(registered.map { session ->
+            Triple(session.id, workoutRepository.relPathFor(session), workoutRepository.fileFor(session))
+        })
         val pending = ledger.getPending()
         if (pending.isEmpty()) return@withContext Result.success()
 
@@ -115,6 +115,7 @@ class SyncWorker @AssistedInject constructor(
                     contentHash = currentHash,
                     appVersion = BuildConfig.VERSION_NAME,
                     file = file,
+                    baseHash = entry.lastSentHash,
                 ) }) {
                     is SyncResult.Success -> {
                         if (!ledger.markSent(

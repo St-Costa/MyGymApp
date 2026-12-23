@@ -1,5 +1,9 @@
 # Full-store backup — git-style incremental sync of *all* app data
 
+> Phase 215: the current conditional sync and repair protocol is described in §3.7.
+> Earlier endpoint and UI descriptions below are retained as historical context. Deploy
+> the updated server before installing the updated app.
+
 > **Status:** **phone side implemented** (branch `feature/full-store-backup`, see
 > CHANGELOG.md). **Server side implemented** too — `POST /v1/repo`, `GET /v1/manifest`,
 > `GET /v1/file` and the git-commit-per-push hook are live in `MyGymApp_server` (brief:
@@ -286,109 +290,45 @@ Extend the existing sync section:
   ogni file mancante o diverso. Non cancella nulla in locale."). Show a result summary:
   "Ripristinati 12 esercizi, 3 routine, 0 sessioni". Shown whenever a server is
   **configured**, regardless of the "Sincronizzazione attiva" toggle — it's the post-wipe
-  recovery action, and a fresh install may have sync still ON from restored config. (The
-  pending list + "Invia" stay gated on toggle-off, where they're meaningful.)
-- The existing **"Invia"** now also backfills `exercises/` + `routines/`.
+  recovery action. The pending list and SEND remain available in either toggle state.
+- **SEND** queues only new or changed local data; **VERIFY & REPAIR** compares a fresh server manifest and repairs missing files.
 
-#### "Verifica backup" (debug section)
+#### Verify & Repair (Options → server)
 
-A debug-only button — grouped with the Scale-BLE / step-counter / ECG debug sends, not the
-main sync card — that does a **real round-trip** of the repo-file pipeline against the user's
-actual exercises and routines: it pushes anything not yet on the server, then reads
-everything back and compares byte-for-byte. Nothing synthetic is sent; nothing is deleted.
+`BackupVerifier` requests `GET /v1/manifest?fresh=true` and requires the server's
+`fresh: true` acknowledgement; older servers fail closed and must be upgraded before the
+new client. It validates the manifest shape, hash format, count and response size. Local
+exercise, routine, session, readiness, weigh-in, pending ECG and `_absences.yaml` files
+are hashed against the manifest. A file with the same hash is left alone. A missing file
+is sent to `/v1/repair/<type>`; the server creates it only if no conflicting file or repo
+tombstone exists. Existing different bytes are reported as conflicts, never overwritten
+by verification. A fresh manifest is fetched after any repairs; missing/conflicting files,
+read and HTTP errors, byte totals and duration are shown in `BackupVerifyBox` and counts
+are logged in `gymdata/logs/app.log`.
 
-Behaviour (`OptionsViewModel.verifyBackupRoundTrip()` → `runVerify()`):
+A missing repo file with a server tombstone is reported for manual review; neither repair
+nor normal send silently revives it. This includes deliberately recreating a path that was
+previously deleted on the server.
 
-1. **Diff.** `GET /v1/manifest`; compare `sha256(local)` for every `exercises/*.md` +
-   `routines/*.md` on disk against the server's hash. The set that differs (missing or
-   changed) is the push list.
-2. **Push, in one bulk request** (Phase 90 — was one awaited `POST /v1/repo` per file).
-   The whole push list goes in a single `RepoSyncApi.postBulk` — *not* the background
-   `RepoSyncWorker`, still awaited — so the per-file `results` are recorded (`stored` →
-   green `+ name` line under its category; an `error` result → `pushFailed`, red `-` line
-   with the reason) and the server makes one commit. The line diffstat's "previous" copies
-   are pre-fetched with one `POST /v1/repo/files` before the push. The local ledger is then
-   set to `SENT`/current-hash for each accepted file (`RepoLedgerRepository.markRestored`).
-3. **Read-back, in one batch.** Re-fetch `GET /v1/manifest`, then pull **every** local file
-   in a single `POST /v1/repo/files` and compare bytes. Buckets: `missingAfter` (still not
-   on the server), `hashMismatch` (there but different), `readBackMismatch` (bytes not
-   identical), `verifiedIdentical` (count). This exercises the exact batch path a post-wipe
-   restore's fallback uses.
+Options lets the user explicitly select **USE PHONE VERSIONS** for reported conflicts.
+The server accepts each selection only if the remote hash still equals the version shown;
+if it changed or disappeared, that file is skipped. **RESTORE** selects server versions;
+it first saves the previous phone file under `_conflicts/` and skips the overwrite if the
+local read, stash or subsequent local-change check fails. The end-of-session summary runs
+an audit only, without repair or overwrite.
 
-The round-trip logic lives in `data/sync/BackupVerifier.kt` (`@Singleton`, injectable). It
-is run from **two** places with identical behaviour:
-- Options → Debug → **"Verifica backup"** button (`OptionsViewModel`).
-- The **end-of-session summary** (`SessionProgressViewModel`, only when `justCompleted` and
-  a server is configured) — so a finished workout shows, right there, exactly which
-  exercises/routines it just pushed. Runs once on screen open, no retry loop. Sessions are
-  uploaded by `SyncWorker`, not by the verifier, so this run first waits (up to 60 s) for the
-  just-finished session's ledger row to leave `PENDING`; otherwise the manifest is read before
-  the upload lands and the new session always shows as not on the server.
+ECG files are deleted on the phone after delivery. New receipts retain the hash of the
+uncompressed bytes so the server copy can still be checked. Older receipts have only the
+compressed transport hash: their server presence is displayed but their content cannot be
+verified without a local raw copy. If the server file is absent and the phone no longer
+has it, the report marks it unrecoverable rather than asserting success.
 
-Both render the shared `ui/components/BackupVerifyBox.kt` composable (also exercised with
-sample data in the "Anteprima riepilogo" debug screen).
-
-For each **changed** exercise/routine, before the `POST` it also does a `GET /v1/file` for
-the server's *previous* copy and computes a **line diffstat** (`lineDiffStat` — a cheap
-multiset line difference, not an LCS). A rep-range edit is `-` + `+` (one line replaced); a
-brand-new file is all `+`.
-
-**Sessions** (`history/**/*.md`) are included but **count-only**: matched by manifest hash,
-no per-file read-back (they never change after recording, and there are ~60). The report
-shows `N/M allineate` and names any that differ (backfill case).
-
-Errors (a rejected `POST`, a post-push manifest gap, a non-identical read-back) go into an
-**ERRORI** section (raw filename → reason) *and* are written to `gymdata/logs/app.log` via
-`AppLogger` (`adb shell run-as com.mygymapp cat files/gymdata/logs/app.log`, filter
-`BackupVerifier`).
-
-The result is a **`BackupVerifyReport`** rendered by `ui/components/BackupVerifyBox.kt`:
-a centred **"Server backup"** header with a server icon, a metrics line
-(`📤 <bytes> inviati   ⏱ <time>` — `bytesUploaded` summed over the pushed files,
-`elapsedMs` for the whole round-trip), then one section per record type (`titleSmall`).
-The section **title** stays in the normal colour; only its `(X/Y allineate)` suffix — X =
-files byte-for-byte on the server after the run, Y = files on the phone — goes **red** when
-X≠Y or the section has errors (then ` - N errori` is appended inside the parens; the parens
-themselves stay normal-coloured). Changed exercises/routines are `<name>  -++` in JetBrains
-Mono (`bodyMedium`): the name from the file's `name:` frontmatter in the normal colour,
-only the `-`/`+` runs coloured (red then green). Unchanged files aren't listed.
-
-```
-          🖳  Server backup
-     📤 1,4 KB inviati   ⏱ 1,8 s
-
-Esercizi  (42/42 allineate)
-    Calf Raise  -+
-    Incline DB Press  ++++++++++++
-Routine  (7/7 allineate)
-    Pull  --+++
-Sessioni  (62/62 allineate)
-```
-
-When a file fails, its error row is shown **inside that record type's own section** (raw
-filename, not the pretty name), and that section's count suffix turns red with ` - N errori`:
-
-```
-Esercizi  (41/42 allineate - 1 errore)      ← "Esercizi (" and ")" normal, "41/42 … 1 errore" red
-    Squat  -+
-    squat-ex-11112222.md → HTTP 422: contentHash mismatch
-Routine  (7/7 allineate)
-Sessioni  (61/62 allineate)                  ← count suffix red (off), no error row
-    da inviare: 2026-08-28_rt-71284f58_b38ae530
-```
-
-Every error is also written to `gymdata/logs/app.log` (`AppLogger`, tag `BackupVerifier`)
-regardless of where it renders — `adb shell run-as com.mygymapp cat
-files/gymdata/logs/app.log | grep BackupVerifier`.
-
-Requires a **configured** server (URL + token); ignores the "Sincronizzazione attiva"
-toggle — pressing the button is the opt-in, same as "Invia".
-
-**Server-visible side effects**: one commit per file that was actually new/changed (a
-re-run with nothing changed pushes nothing → no commit). **No deletes, no `deleted/`
-tombstones** — the files it uploads are the user's real data and are meant to stay.
-
----
+**SEND** scans the ledgers in batches and sends only new or locally changed items, with
+`lastSentHash` as a conditional baseline. The server rejects a conflicting update or
+repository deletion instead of overwriting newer server bytes; existing pending records
+whose baseline predates this feature may require explicit conflict resolution. All safe
+sync and repair endpoints require the updated server. Legacy endpoints remain available
+for older clients, and do not provide this conditional guarantee.
 
 ## 4. Server side (summary — full brief for the server repo is separate)
 

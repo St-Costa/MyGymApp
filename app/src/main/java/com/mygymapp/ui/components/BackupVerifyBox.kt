@@ -171,6 +171,22 @@ private fun ReportBody(r: BackupVerifyReport) {
             extraRows = r.sessionsChanged.takeIf { it.isNotEmpty() }
                 ?.let { listOf("to send: " + it.joinToString(", ")) }.orEmpty(),
         )
+        Spacer(Modifier.height(8.dp))
+        RecordSection("Readiness", r.readinessLocal, r.readinessMatching, emptyList(), r.errorsOf(BackupErrorCategory.READINESS))
+        Spacer(Modifier.height(8.dp))
+        RecordSection("Weigh-ins", r.scaleLocal, r.scaleMatching, emptyList(), r.errorsOf(BackupErrorCategory.SCALE))
+        Spacer(Modifier.height(8.dp))
+        RecordSection(
+            "ECG on phone", r.ecgLocal, r.ecgMatching, emptyList(), r.errorsOf(BackupErrorCategory.ECG),
+            extraRows = buildList {
+                if (r.ecgServerOnly > 0) add("${r.ecgServerOnly} on server; no local copy")
+                if (r.ecgUnverified > 0) add("${r.ecgUnverified} older recordings have no local hash to compare")
+            },
+        )
+        if (r.otherLocal > 0 || r.errorsOf(BackupErrorCategory.OTHER).isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            RecordSection("Other", r.otherLocal, r.otherMatching, emptyList(), r.errorsOf(BackupErrorCategory.OTHER))
+        }
     }
 }
 

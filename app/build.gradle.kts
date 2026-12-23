@@ -62,6 +62,7 @@ dependencies {
         implementation(libs.protobuf.lite) { because("Protobuf parsing DoS advisories through CVE-2024-7254; retain 3.x lite runtime") }
         implementation(libs.commons.io) { because("CVE-2024-47554 in XmlStreamReader; Java 8 compatible") }
     }
+    implementation(libs.gson)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

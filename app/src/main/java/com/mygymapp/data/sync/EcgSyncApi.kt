@@ -42,11 +42,13 @@ class EcgSyncApi @Inject constructor() {
         appVersion: String,
         fileName: String,
         compressedBytes: ByteArray,
+        baseHash: String = "",
     ): SyncResult {
         val envelope = JSONObject().apply {
             put("sessionId", sessionId)
             put("relPath", relPath)
             put("contentHash", contentHash)
+            put("baseHash", baseHash)
             put("encoding", "gzip")
             put("appVersion", appVersion)
             put("clientSentAt", Instant.now().toString())
@@ -70,18 +72,16 @@ class EcgSyncApi @Inject constructor() {
             )
             .build()
 
-        val request = Request.Builder()
-            .url("$serverUrl/v1/ecg")
-            .header("Authorization", "Bearer $bearerToken")
-            .post(body)
-            .build()
-
         return try {
+            SyncUrlValidator.errorFor(serverUrl)?.let { return SyncResult.Failure(it) }
+            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "sync-safe", "ecg")
+                ?: return SyncResult.Failure("Invalid URL")
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer $bearerToken").post(body).build()
             client.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
-                    val status = runCatching {
-                        JSONObject(response.body?.string().orEmpty()).optString("status", "stored")
-                    }.getOrDefault("stored")
+                    val status = parseSyncReceipt(response.body?.string().orEmpty(), "sessionId", sessionId)
+                        ?: return SyncResult.Failure("Invalid server receipt")
                     SyncResult.Success(status)
                 } else {
                     SyncResult.Failure("HTTP ${response.code}: ${response.body?.string()?.take(200)}")

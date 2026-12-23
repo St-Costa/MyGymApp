@@ -8,6 +8,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.io.StringReader
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
@@ -15,6 +18,51 @@ import javax.inject.Singleton
 
 /** One entry from `GET /v1/manifest`: a server-side file and the sha256 of its bytes. */
 data class ManifestEntry(val relPath: String, val contentHash: String)
+
+/** Fail closed: an invalid manifest must never be treated as an empty server. */
+internal fun parseManifest(body: String, requireFresh: Boolean, maxEntries: Int): List<ManifestEntry> {
+    val hashPattern = Regex("sha256:[0-9a-f]{64}")
+    val reader = JsonReader(StringReader(body))
+    val fields = mutableSetOf<String>()
+    val paths = mutableSetOf<String>()
+    val entries = mutableListOf<ManifestEntry>()
+    var fresh = false
+    var hasFiles = false
+    reader.beginObject()
+    while (reader.hasNext()) {
+        val name = reader.nextName()
+        require(fields.add(name)) { "Duplicate manifest field" }
+        when (name) {
+            "fresh" -> {
+                require(reader.peek() == JsonToken.BOOLEAN) { "Invalid fresh acknowledgement" }
+                fresh = reader.nextBoolean()
+            }
+            "files" -> {
+                require(reader.peek() == JsonToken.BEGIN_OBJECT) { "Manifest has no files object" }
+                hasFiles = true
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val path = reader.nextName()
+                    require(paths.add(path)) { "Duplicate manifest path" }
+                    require(entries.size < maxEntries) { "Manifest contains too many files" }
+                    require(path.isNotBlank() && !path.startsWith('/') && !path.contains('\\') && path.none { it.code < 32 } &&
+                        path.split('/').none { it.isEmpty() || it == "." || it == ".." }) { "Invalid manifest path" }
+                    require(reader.peek() == JsonToken.STRING) { "Invalid manifest hash" }
+                    val hash = reader.nextString()
+                    require(hashPattern.matches(hash)) { "Invalid manifest hash" }
+                    entries += ManifestEntry(path, hash)
+                }
+                reader.endObject()
+            }
+            else -> reader.skipValue()
+        }
+    }
+    reader.endObject()
+    require(reader.peek() == JsonToken.END_DOCUMENT) { "Unexpected manifest data" }
+    require(hasFiles) { "Manifest has no files object" }
+    require(!requireFresh || fresh) { "Server does not support a fresh manifest; update the server" }
+    return entries
+}
 
 /** One file in a `POST /v1/repo/files` response — [bytes] is null when the server said `absent`. */
 data class BatchFile(val relPath: String, val bytes: ByteArray?, val contentHash: String?) {
@@ -57,11 +105,12 @@ class RestoreApi @Inject constructor() {
     private val client = SyncHttpClients.restore
     private val limits = RestoreReadLimits()
 
-    fun fetchManifest(serverUrl: String, bearerToken: String): RestoreResult {
+    fun fetchManifest(serverUrl: String, bearerToken: String, fresh: Boolean = false): RestoreResult {
         return try {
             SyncUrlValidator.errorFor(serverUrl)?.let { return RestoreResult.Failure(it) }
-            val url = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "manifest")
+            val baseUrl = SyncUrlValidator.requestUrlOrNull(serverUrl, "v1", "manifest")
                 ?: return RestoreResult.Failure("Invalid URL")
+            val url = if (fresh) baseUrl.newBuilder().addQueryParameter("fresh", "true").build() else baseUrl
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $bearerToken")
@@ -71,11 +120,10 @@ class RestoreApi @Inject constructor() {
                 if (!response.isSuccessful) {
                     return RestoreResult.Failure("HTTP ${response.code}: ${response.body?.string()?.take(200)}")
                 }
-                val json = JSONObject(response.body?.string().orEmpty())
-                val files = json.optJSONObject("files") ?: JSONObject()
-                val entries = files.keys().asSequence().map { key ->
-                    ManifestEntry(relPath = key, contentHash = files.getString(key))
-                }.toList()
+                val body = response.body?.byteStream()?.let {
+                    readRestoreBytes(it, limits.maxTotalBytes.toInt()).toString(Charsets.UTF_8)
+                } ?: return RestoreResult.Failure("Empty manifest response")
+                val entries = parseManifest(body, fresh, limits.maxEntries)
                 RestoreResult.Manifest(entries)
             }
         } catch (e: Exception) {

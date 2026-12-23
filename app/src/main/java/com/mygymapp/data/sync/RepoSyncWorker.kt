@@ -111,14 +111,14 @@ class RepoSyncWorker @AssistedInject constructor(
         }
         stale.forEach { rel ->
             appLogger.w(TAG, "Repo upsert skip: $rel gone from disk (delete queued separately)")
-            ledger.markSent(pending.single { it.relPath == rel })
+            ledger.markMissing(pending.single { it.relPath == rel })
         }
         SyncUploadFiles(applicationContext.cacheDir).use { uploads ->
             val bulkEntries = mutableListOf<RepoBulkEntry>()
             var anyFailure = false
             for (entry in live) {
                 if (entry.op == "delete") {
-                    bulkEntries += RepoBulkEntry(entry.relPath, "delete", entry.contentHash, file = null)
+                    bulkEntries += RepoBulkEntry(entry.relPath, "delete", entry.contentHash, file = null, baseHash = entry.lastSentHash)
                 } else {
                     val file = try {
                         uploads.snapshot(File(fileManager.root, entry.relPath))
@@ -127,7 +127,7 @@ class RepoSyncWorker @AssistedInject constructor(
                         anyFailure = true
                         continue
                     }
-                    bulkEntries += RepoBulkEntry(entry.relPath, "upsert", ledger.hashOf(file), file)
+                    bulkEntries += RepoBulkEntry(entry.relPath, "upsert", ledger.hashOf(file), file, entry.lastSentHash)
                 }
             }
             if (bulkEntries.isEmpty()) {

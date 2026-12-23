@@ -70,6 +70,7 @@ class ReadinessLedgerRepository @Inject constructor(
                 lastAttemptAt = fields["lastAttemptAt"] as? String ?: "",
                 lastError = fields["lastError"] as? String ?: "",
                 contentHash = fields["contentHash"] as? String ?: "",
+                lastSentHash = fields["lastSentHash"] as? String ?: "",
             )
         }
         return result
@@ -100,6 +101,7 @@ class ReadinessLedgerRepository @Inject constructor(
             sb.appendLine("    lastAttemptAt: \"${escapeLedgerString(entry.lastAttemptAt)}\"")
             sb.appendLine("    lastError: \"${escapeLedgerString(entry.lastError)}\"")
             sb.appendLine("    contentHash: \"${escapeLedgerString(entry.contentHash)}\"")
+            sb.appendLine("    lastSentHash: \"${escapeLedgerString(entry.lastSentHash)}\"")
         }
         AtomicFiles.writeTextAtomically(ledgerFile(), sb.toString())
     }
@@ -107,13 +109,46 @@ class ReadinessLedgerRepository @Inject constructor(
     suspend fun enqueue(id: String, relPath: String, file: File) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAllUnlocked()
+            val existing = all[id]
             all[id] = SyncLedgerEntry(
                 sessionId = id,
                 relPath = relPath,
                 status = SyncStatus.PENDING,
                 attempts = 0,
                 contentHash = hashOf(file),
+                lastSentHash = existing?.takeIf { it.relPath == relPath }?.confirmedHash().orEmpty(),
             )
+            writeAllUnlocked(all)
+        }
+    }
+
+    /** Queue missing or changed content without resetting an existing delivery receipt. */
+    /** Scan a batch under one lock and write the ledger only when it changes. */
+    suspend fun ensureAllQueued(files: List<Triple<String, String, File>>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            var changed = false
+            for ((id, relPath, file) in files) {
+                if (!file.isFile) continue
+                val hash = hashOf(file)
+                val existing = all[id]
+                if (existing?.contentHash == hash && existing.relPath == relPath && existing.status != SyncStatus.EXPIRED) continue
+                all[id] = SyncLedgerEntry(sessionId = id, relPath = relPath, contentHash = hash,
+                    lastSentHash = existing?.takeIf { it.relPath == relPath }?.confirmedHash().orEmpty())
+                changed = true
+            }
+            if (changed) writeAllUnlocked(all)
+        }
+    }
+
+    suspend fun ensureQueued(id: String, relPath: String, file: File) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            val hash = hashOf(file)
+            val existing = all[id]
+            if (existing?.contentHash == hash && existing.relPath == relPath && existing.status != SyncStatus.EXPIRED) return@withLock
+            all[id] = SyncLedgerEntry(sessionId = id, relPath = relPath, contentHash = hash,
+                lastSentHash = existing?.takeIf { it.relPath == relPath }?.confirmedHash().orEmpty())
             writeAllUnlocked(all)
         }
     }
@@ -131,6 +166,7 @@ class ReadinessLedgerRepository @Inject constructor(
                 lastAttemptAt = java.time.LocalDateTime.now().toString(),
                 lastError = "",
                 contentHash = deliveredHash,
+                lastSentHash = deliveredHash,
             )
             writeAllUnlocked(all)
             true

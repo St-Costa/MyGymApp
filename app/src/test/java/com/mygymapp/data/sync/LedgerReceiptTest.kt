@@ -31,6 +31,26 @@ class LedgerReceiptTest {
         assertEquals(ledger.hashOf(file), ledger.getPending().single().contentHash)
     }
 
+    @Test fun `manual scan preserves receipts and queues changed readiness and scale`() = runBlocking {
+        val root = root()
+        val file = File(root, "entry.md").apply { writeText("v1") }
+        val readiness = ReadinessLedgerRepository(FileManager(root))
+        val scale = ScaleWeighInLedgerRepository(FileManager(root))
+        readiness.ensureAllQueued(listOf(Triple("r1", "readiness/r1.md", file)))
+        scale.ensureAllQueued(listOf(Triple("s1", "scale/s1.md", file)))
+        assertTrue(readiness.markSent(readiness.getPending().single()))
+        assertTrue(scale.markSent(scale.getPending().single()))
+        readiness.ensureAllQueued(listOf(Triple("r1", "readiness/r1.md", file)))
+        scale.ensureAllQueued(listOf(Triple("s1", "scale/s1.md", file)))
+        assertTrue(readiness.getPending().isEmpty())
+        assertTrue(scale.getPending().isEmpty())
+        file.writeText("v2")
+        readiness.ensureAllQueued(listOf(Triple("r1", "readiness/r1.md", file)))
+        scale.ensureAllQueued(listOf(Triple("s1", "scale/s1.md", file)))
+        assertEquals(readiness.hashOf(file), readiness.getPending().single().contentHash)
+        assertEquals(scale.hashOf(file), scale.getPending().single().contentHash)
+    }
+
     @Test fun `old upsert receipt cannot acknowledge an unsent delete`() = runBlocking {
         val ledger = RepoLedgerRepository(FileManager(root()))
         val path = "exercises/bench-ex-12345678.md"
@@ -42,6 +62,25 @@ class LedgerReceiptTest {
         val deletion = ledger.getPending().single()
         assertEquals(SyncStatus.DELETED_PENDING, deletion.status)
         assertTrue(ledger.markSent(deletion))
+        assertTrue(ledger.getPending().isEmpty())
+    }
+
+    @Test fun `ecg receipt retains raw hash for later server verification`() = runBlocking {
+        val ledger = EcgSyncLedgerRepository(FileManager(root()))
+        ledger.enqueue("e1", "ecg/e1.ecg", "raw".toByteArray())
+        val pending = ledger.getPending().single()
+        assertTrue(ledger.markSent(pending, "sha256:compressed", "sha256:raw"))
+        assertEquals("sha256:raw", ledger.getAll().single().rawContentHash)
+    }
+
+    @Test fun `manual ECG scan preserves active receipts and confirmed unchanged data`() = runBlocking {
+        val ledger = EcgSyncLedgerRepository(FileManager(root()))
+        val raw = "recording".toByteArray()
+        ledger.ensureQueued("e1", "ecg/e1.ecg", raw)
+        val inFlight = ledger.getPending().single()
+        ledger.ensureQueued("e1", "ecg/e1.ecg", raw)
+        assertTrue(ledger.markSent(inFlight, "sha256:compressed", ledger.hashOf(raw)))
+        ledger.ensureQueued("e1", "ecg/e1.ecg", raw)
         assertTrue(ledger.getPending().isEmpty())
     }
 
@@ -68,6 +107,67 @@ class LedgerReceiptTest {
         val pending = ledger.getPending().single()
         assertEquals(ledger.hashOf(file), pending.contentHash)
         assertTrue(ledger.markSent(pending))
+    }
+
+    @Test fun `editing a delivered file preserves the confirmed baseline across repeated scans`() = runBlocking {
+        val root = root()
+        val file = File(root, "record.md").apply { writeText("v1") }
+        val sessions = SyncLedgerRepository(FileManager(root))
+        val readiness = ReadinessLedgerRepository(FileManager(root))
+        val scale = ScaleWeighInLedgerRepository(FileManager(root))
+        sessions.ensureQueued("s1", "2026/12/s1.md", file)
+        readiness.ensureQueued("r1", "readiness/r1.md", file)
+        scale.ensureQueued("w1", "2026/12/w1.md", file)
+        val originalHash = sessions.hashOf(file)
+        assertTrue(sessions.markSent(sessions.getPending().single()))
+        assertTrue(readiness.markSent(readiness.getPending().single()))
+        assertTrue(scale.markSent(scale.getPending().single()))
+        file.writeText("v2")
+        sessions.ensureQueued("s1", "2026/12/s1.md", file)
+        readiness.ensureQueued("r1", "readiness/r1.md", file)
+        scale.ensureQueued("w1", "2026/12/w1.md", file)
+        assertEquals(originalHash, sessions.getPending().single().lastSentHash)
+        assertEquals(originalHash, readiness.getPending().single().lastSentHash)
+        assertEquals(originalHash, scale.getPending().single().lastSentHash)
+        file.writeText("v3")
+        sessions.ensureQueued("s1", "2026/12/s1.md", file)
+        assertEquals(originalHash, sessions.getPending().single().lastSentHash)
+    }
+
+    @Test fun `repo rescan keeps the last confirmed hash and an in-flight receipt`() = runBlocking {
+        val ledger = RepoLedgerRepository(FileManager(root()))
+        val path = "exercises/a.md"
+        ledger.requeueIfChanged(path, "v1".toByteArray())
+        assertTrue(ledger.markSent(ledger.getPending().single()))
+        val baseline = ledger.getAll().single().contentHash
+        ledger.requeueIfChanged(path, "v2".toByteArray())
+        val inFlight = ledger.getPending().single()
+        assertEquals(baseline, inFlight.lastSentHash)
+        ledger.requeueIfChanged(path, "v2".toByteArray())
+        assertTrue(ledger.markSent(inFlight))
+    }
+
+    @Test fun `missing repo file is not recorded as delivered and can be queued again`() = runBlocking {
+        val ledger = RepoLedgerRepository(FileManager(root()))
+        val path = "exercises/a.md"
+        val bytes = "content".toByteArray()
+        ledger.requeueIfChanged(path, bytes)
+        assertTrue(ledger.markMissing(ledger.getPending().single()))
+        assertEquals(SyncStatus.EXPIRED, ledger.getAll().single().status)
+        assertEquals("", ledger.getAll().single().lastSentHash)
+        ledger.requeueIfChanged(path, bytes)
+        assertEquals(1, ledger.getPending().size)
+    }
+
+    @Test fun `a recovered session file can be queued after being marked missing`() = runBlocking {
+        val root = root()
+        val file = File(root, "record.md").apply { writeText("content") }
+        val ledger = SyncLedgerRepository(FileManager(root))
+        ledger.ensureQueued("s1", "2026/12/s1.md", file)
+        ledger.markDead("s1", "missing", ledger.getPending().single())
+        assertTrue(ledger.getPending().isEmpty())
+        ledger.ensureQueued("s1", "2026/12/s1.md", file)
+        assertEquals(1, ledger.getPending().size)
     }
 
     @Test fun `readiness scale and ECG also reject stale receipts`() = runBlocking {

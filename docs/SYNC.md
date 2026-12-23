@@ -116,6 +116,12 @@ Two separate concerns, deliberately kept apart:
 
 ## Part 1 — Transport (phone side)
 
+> Current protocol: workers use `/v1/sync-safe/...` and `lastSentHash` as a conditional
+> baseline; the server rejects conflicting updates. `VERIFY & REPAIR` uses a fresh
+> manifest and separate create-only repair endpoints. Older endpoint descriptions below
+> are retained as protocol history; see [BACKUP.md §3.7](BACKUP.md#37-options-screen-additions).
+
+
 ### 1.1 Trigger
 
 Sync is triggered at the same point the session is finalized — the existing

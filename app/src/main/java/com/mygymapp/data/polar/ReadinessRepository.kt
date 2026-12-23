@@ -191,7 +191,7 @@ class ReadinessRepository @Inject constructor(
         body = "",
     )
 
-    private fun fromMarkdown(content: String, fallbackId: String): ReadinessEvent {
+    internal fun fromMarkdown(content: String, fallbackId: String): ReadinessEvent {
         val doc = MarkdownParser.parse(content)
         val fm = doc.frontmatter
         return ReadinessEvent(

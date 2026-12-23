@@ -119,8 +119,10 @@ class EcgSyncWorker @AssistedInject constructor(
                 continue
             }
 
+            val rawBytes: ByteArray
             val compressed = try {
-                gzip(file.readBytes())
+                rawBytes = file.readBytes()
+                gzip(rawBytes)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 appLogger.w(TAG, "ECG compress failed for ${entry.sessionId}: ${e.message}")
@@ -139,9 +141,10 @@ class EcgSyncWorker @AssistedInject constructor(
                 appVersion = BuildConfig.VERSION_NAME,
                 fileName = file.name,
                 compressedBytes = compressed,
+                    baseHash = entry.rawContentHash,
             ) }) {
                 is SyncResult.Success -> {
-                    val accepted = ledger.markSent(entry, currentHash)
+                    val accepted = ledger.markSent(entry, currentHash, ledger.hashOf(rawBytes))
                     // Deletion moved here from ActiveRoutineViewModel — only after a
                     // confirmed upload, not on local-analysis success (see class doc).
                     if (accepted) polarManager.deleteEcgFile(entry.sessionId) else anyFailure = true
