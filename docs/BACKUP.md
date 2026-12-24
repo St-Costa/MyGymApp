@@ -306,6 +306,11 @@ by verification. A fresh manifest is fetched after any repairs; missing/conflict
 read and HTTP errors, byte totals and duration are shown in `BackupVerifyBox` and counts
 are logged in `gymdata/logs/app.log`.
 
+Every exercise, routine or `_absences.yaml` file that matches the fresh manifest is also
+recorded in the repo ledger (`RepoLedgerRepository.confirmOnServer`) as the confirmed
+baseline. Repair uploads bypass the ledger, so without this the next edit would be sent with
+an empty `baseHash` and rejected as a conflict.
+
 A missing repo file with a server tombstone is reported for manual review; neither repair
 nor normal send silently revives it. This includes deliberately recreating a path that was
 previously deleted on the server.

@@ -126,6 +126,9 @@ class BackupVerifier @Inject constructor(
 ) {
     private companion object {
         const val TAG = "BackupVerifier"
+
+        /** Types delivered through the repo pipeline and tracked by [RepoLedgerRepository]. */
+        val REPO_TYPES = setOf(BackupRecordType.EXERCISE, BackupRecordType.ROUTINE, BackupRecordType.OTHER)
     }
 
     /** Apply explicitly selected phone versions only against the server hashes the user saw. */
@@ -162,7 +165,7 @@ class BackupVerifier @Inject constructor(
                     errors += "${conflict.relPath}: phone file changed; check again"
                     continue
                 }
-                val failure = if (record.type in setOf(BackupRecordType.EXERCISE, BackupRecordType.ROUTINE, BackupRecordType.OTHER)) {
+                val failure = if (record.type in REPO_TYPES) {
                     val temp = File.createTempFile("backup-resolve-", ".tmp", appContext.cacheDir)
                     try {
                         temp.writeBytes(bytes)
@@ -280,6 +283,7 @@ class BackupVerifier @Inject constructor(
                 val conflicts = mutableListOf<BackupConflict>()
                 val local = mutableMapOf<BackupRecordType, Int>()
                 val matching = mutableMapOf<BackupRecordType, Int>()
+                val confirmedRepoHashes = mutableMapOf<String, String>()
                 for (record in records) {
                     local[record.type] = (local[record.type] ?: 0) + 1
                     var localHash: String? = null
@@ -293,6 +297,7 @@ class BackupVerifier @Inject constructor(
                     }
                     if (comparison == BackupComparison.MATCH && record.relPath !in failures) {
                         matching[record.type] = (matching[record.type] ?: 0) + 1
+                        if (record.type in REPO_TYPES) confirmedRepoHashes[record.relPath] = localHash!!
                     } else {
                         if (comparison == BackupComparison.CONFLICT && record.relPath !in failures) {
                             conflicts += BackupConflict(record.type, record.relPath, localHash!!, finalManifest.getValue(record.relPath))
@@ -305,6 +310,7 @@ class BackupVerifier @Inject constructor(
                         errors += BackupError(category(record.type), record.file.name, detail)
                     }
                 }
+                repoLedgerRepository.confirmOnServer(confirmedRepoHashes)
                 ecgRows.filter {
                     (it.status == SyncStatus.PENDING || it.status == SyncStatus.FAILED) &&
                         !File(root, it.relPath).isFile

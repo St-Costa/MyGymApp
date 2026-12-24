@@ -2,6 +2,10 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 217 — Backup: falso conflitto sulle assenze
+
+"Verify & Repair" caricava i file mancanti senza registrarli nel ledger: `_absences.yaml`, riparato così il 22/12, non aveva un hash confermato e la modifica successiva veniva rifiutata dal server come conflitto. Ora `BackupVerifier` registra con `RepoLedgerRepository.confirmOnServer` l'hash di ogni esercizio, routine e file assenze che coincide col server. Anche `markSent` conserva l'hash consegnato quando il file cambia durante l'invio, altro caso che portava allo stesso conflitto. Nel riepilogo le righe informative sugli ECG presenti solo sul server non sono più rosse. Un conflitto già presente va risolto una volta da Options con "USE PHONE VERSIONS". Aggiunti tre test in `RepoLedgerRepositoryTest`. Suite verde (JDK 21).
+
 ## Phase 216 — Assenza per lavoro
 
 Il lavoro è un nuovo motivo per saltare un allenamento, selezionabile con un'icona a valigetta e visibile anche nello storico. Il motivo viene salvato e sincronizzato insieme agli altri.

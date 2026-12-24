@@ -136,6 +136,50 @@ class RepoLedgerRepositoryTest {
     }
 
     @Test
+    fun `file repaired outside the ledger keeps a baseline for its next edit`() = runBlocking {
+        val path = "history/_absences.yaml"
+        val repaired = ledger.hashOf(bytes("v1"))
+        ledger.confirmOnServer(mapOf(path to repaired))
+        assertEquals(SyncStatus.SENT, ledger.getAll().single().status)
+
+        ledger.requeueIfChanged(path, bytes("v2"))
+
+        val pending = ledger.getPending().single()
+        assertEquals(repaired, pending.lastSentHash)
+        assertEquals(ledger.hashOf(bytes("v2")), pending.contentHash)
+    }
+
+    @Test
+    fun `confirmOnServer settles matching content but keeps newer edits and deletions queued`() = runBlocking {
+        listOf("exercises/a.md", "exercises/b.md", "exercises/c.md").forEach { ledger.requeueIfChanged(it, bytes("v1")) }
+        ledger.requeueIfChanged("exercises/b.md", bytes("v2"))
+        ledger.markDeleted("exercises/c.md", "sha256:old")
+        val v1 = ledger.hashOf(bytes("v1"))
+
+        ledger.confirmOnServer(mapOf("exercises/a.md" to v1, "exercises/b.md" to v1, "exercises/c.md" to v1))
+
+        val rows = ledger.getAll().associateBy { it.relPath }
+        assertEquals(SyncStatus.SENT, rows.getValue("exercises/a.md").status)
+        assertEquals(SyncStatus.PENDING, rows.getValue("exercises/b.md").status)
+        assertEquals(v1, rows.getValue("exercises/b.md").lastSentHash)
+        assertEquals(SyncStatus.DELETED_PENDING, rows.getValue("exercises/c.md").status)
+    }
+
+    @Test
+    fun `edit during an upload stays pending with the delivered hash as baseline`() = runBlocking {
+        val path = "history/_absences.yaml"
+        ledger.requeueIfChanged(path, bytes("v1"))
+        val inFlight = ledger.getPending().single()
+        ledger.requeueIfChanged(path, bytes("v2"))
+
+        assertEquals(false, ledger.markSent(inFlight))
+
+        val pending = ledger.getPending().single()
+        assertEquals(inFlight.contentHash, pending.lastSentHash)
+        assertEquals(ledger.hashOf(bytes("v2")), pending.contentHash)
+    }
+
+    @Test
     fun `markRestored records the server hash as already-SENT`() = runBlocking {
         val path = "exercises/from-server-ex-44445555.md"
         ledger.markRestored(path, "sha256:serverhash")

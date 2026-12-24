@@ -203,7 +203,16 @@ class RepoLedgerRepository @Inject constructor(
             val relPath = expected.relPath
             val all = readAllUnlocked()
             val existing = all[relPath] ?: return@withLock false
-            if (existing != expected) return@withLock false
+            if (existing != expected) {
+                // Edited while the upload was in flight: the new content is still owed, but
+                // the server now holds [deliveredHash]. Keep that as the baseline, or the
+                // next conditional update is rejected as a conflict forever.
+                if (expected.op == "upsert" && existing.lastSentHash != deliveredHash) {
+                    all[relPath] = existing.copy(lastSentHash = deliveredHash)
+                    writeAllUnlocked(all)
+                }
+                return@withLock false
+            }
             val nextStatus = if (existing.op == "delete") SyncStatus.DELETED_SENT else SyncStatus.SENT
             if (!existing.status.canTransitionTo(nextStatus)) return@withLock false
             all[relPath] = existing.copy(
@@ -242,6 +251,35 @@ class RepoLedgerRepository @Inject constructor(
             )
             writeAllUnlocked(all)
             true
+        }
+    }
+
+    /**
+     * Record hashes a fresh manifest proved are on the server ([hashes]: relPath → hash).
+     * Without this, a file uploaded by Verify & Repair has no baseline and its next edit is
+     * rejected as a conflict. A row whose content has since changed stays queued, with only
+     * its baseline updated; pending or delivered deletions are left alone.
+     */
+    suspend fun confirmOnServer(hashes: Map<String, String>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val all = readAllUnlocked()
+            var changed = false
+            for ((relPath, hash) in hashes) {
+                val existing = all[relPath]
+                if (existing?.op == "delete") continue
+                val updated = if (existing == null || existing.contentHash == hash) {
+                    (existing ?: RepoLedgerEntry(relPath = relPath)).copy(
+                        status = SyncStatus.SENT, lastError = "", contentHash = hash, lastSentHash = hash,
+                    )
+                } else {
+                    existing.copy(lastSentHash = hash)
+                }
+                if (updated != existing) {
+                    all[relPath] = updated
+                    changed = true
+                }
+            }
+            if (changed) writeAllUnlocked(all)
         }
     }
 

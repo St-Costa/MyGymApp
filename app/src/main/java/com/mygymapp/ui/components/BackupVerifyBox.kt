@@ -182,6 +182,8 @@ private fun ReportBody(r: BackupVerifyReport) {
                 if (r.ecgServerOnly > 0) add("${r.ecgServerOnly} on server; no local copy")
                 if (r.ecgUnverified > 0) add("${r.ecgUnverified} older recordings have no local hash to compare")
             },
+            // Normal state (the phone deletes a recording once delivered), not a failure.
+            extraColor = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (r.otherLocal > 0 || r.errorsOf(BackupErrorCategory.OTHER).isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -201,6 +203,7 @@ private fun RecordSection(
     diffs: List<BackupDiffEntry>,
     errors: List<BackupError>,
     extraRows: List<String> = emptyList(),
+    extraColor: Color = RED,
 ) {
     val base = MaterialTheme.colorScheme.onSurface
     val off = matching != local || errors.isNotEmpty()
@@ -218,7 +221,7 @@ private fun RecordSection(
         style = MaterialTheme.typography.titleSmall,
     )
     diffs.forEach { DiffRow(it) }
-    extraRows.forEach { FileRow(it, RED) }
+    extraRows.forEach { FileRow(it, extraColor) }
     errors.forEach { e -> FileRow("${e.fileName} → ${e.detail}", RED) }
 }
 
