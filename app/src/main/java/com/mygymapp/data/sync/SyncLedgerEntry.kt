@@ -48,7 +48,7 @@ fun SyncStatus.canTransitionTo(target: SyncStatus): Boolean = when (this) {
     // hash (`enqueue`/`requeueIfChanged`) when the content actually changed.
     SyncStatus.SENT -> false
     // Terminal by design: revival needs a fresh enqueue with a live file, so a
-    // bulk/reset path can never drag it back into the 4h retry loop.
+    // bulk/reset path can never drag it back into the retry loop.
     SyncStatus.EXPIRED -> false
     // A delete tombstone resolves to delivered, or stays a tombstone counting
     // the failed attempt. It never becomes a plain upsert status.

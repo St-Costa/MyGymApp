@@ -13,9 +13,6 @@ import com.mygymapp.data.polar.DisconnectStats
 import com.mygymapp.data.polar.PolarManager
 import com.mygymapp.data.repository.WorkoutRepository
 import com.mygymapp.data.steps.HealthConnectStepsReader
-import com.mygymapp.data.sync.BackupVerifier
-import com.mygymapp.data.sync.BackupVerifyReport
-import com.mygymapp.data.sync.backupVerifyOutcomeBox
 import com.mygymapp.data.sync.SyncConfigRepository
 import com.mygymapp.data.sync.SyncLedgerRepository
 import com.mygymapp.data.sync.SyncStatus
@@ -24,9 +21,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -45,9 +40,6 @@ enum class SessionSyncStatus { CHECKING, SYNC_OFF, PENDING, SENT, FAILED }
 /** True once the session upload has a final answer (or sync is off): nothing left to wait for. */
 internal fun SessionSyncStatus.isSettled(): Boolean =
     this != SessionSyncStatus.CHECKING && this != SessionSyncStatus.PENDING
-
-/** Cap on how long the end-of-session backup check waits for the session upload. */
-internal const val SESSION_UPLOAD_WAIT_MS = 60_000L
 
 data class SessionProgressUiState(
     val isLoading: Boolean = true,
@@ -92,13 +84,6 @@ data class SessionProgressUiState(
     // the @Singleton PolarManager, which resets the counter at the next session's start,
     // so reopening this screen later shows nothing. Box is hidden entirely when count==0.
     val polarDrops: DisconnectStats = DisconnectStats(),
-    // Full-store backup round-trip (docs/BACKUP.md §3.7), run once when this screen opens
-    // right after a session (justCompleted) and a sync server is configured. Same
-    // BackupVerifier the Options "Verifica backup" button uses.
-    val backupVerifyRunning: Boolean = false,
-    val backupVerifyProgress: String? = null,
-    val backupVerifyError: String? = null,
-    val backupVerifyReport: BackupVerifyReport? = null,
 )
 
 @HiltViewModel
@@ -108,7 +93,6 @@ class SessionProgressViewModel @Inject constructor(
     private val healthConnectStepsReader: HealthConnectStepsReader,
     private val syncConfigRepository: SyncConfigRepository,
     private val syncLedgerRepository: SyncLedgerRepository,
-    private val backupVerifier: BackupVerifier,
     private val polarManager: PolarManager,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
@@ -117,13 +101,7 @@ class SessionProgressViewModel @Inject constructor(
     private val date: String = checkNotNull(savedStateHandle["date"])
     private val justCompleted: Boolean = savedStateHandle["justCompleted"] ?: false
 
-    private val _uiState = MutableStateFlow(
-        SessionProgressUiState(
-            // Reserve the box immediately when arriving from a completed session.
-            backupVerifyRunning = justCompleted,
-            backupVerifyProgress = if (justCompleted) "Starting backup check…" else null,
-        )
-    )
+    private val _uiState = MutableStateFlow(SessionProgressUiState())
     val uiState: StateFlow<SessionProgressUiState> = _uiState
 
     init {
@@ -131,52 +109,6 @@ class SessionProgressViewModel @Inject constructor(
         viewModelScope.launch { refreshSyncStatus() }
         observeSyncWorkerCompletion()
         pollSyncStatusWhilePending()
-        if (justCompleted) viewModelScope.launch { runBackupVerify() }
-    }
-
-    /**
-     * End-of-session full-store backup check (docs/BACKUP.md §3.7). Same [BackupVerifier]
-     * the Options button runs — a real round-trip (manifest diff → direct POST of what
-     * changed → read-back) against the user's exercises/routines. Runs once, on screen open
-     * after a completed session; no retry/poll (unlike the session `SyncStatusBox`, which
-     * tracks an async worker). A configured-but-unreachable server surfaces as
-     * [SessionProgressUiState.backupVerifyError] in the box.
-     */
-    private suspend fun runBackupVerify() {
-        if (!syncConfigRepository.isConfigured()) {
-            _uiState.value = _uiState.value.copy(
-                backupVerifyRunning = false,
-                backupVerifyProgress = null,
-                backupVerifyError = "Server sync not configured",
-            )
-            return
-        }
-        _uiState.value = _uiState.value.copy(
-            backupVerifyRunning = true,
-            backupVerifyProgress = "Starting backup check…",
-            backupVerifyError = null,
-            backupVerifyReport = null,
-        )
-        // The session that was just finished is uploaded by SyncWorker, not by the
-        // verifier, which only counts sessions against the server manifest. Starting
-        // at screen open, the manifest was read before the upload landed, so the new
-        // session was always reported as "not on the server". Wait until this
-        // session's ledger row leaves PENDING (SENT or FAILED), with a cap so a stuck
-        // worker can't hold the box forever. The poll + worker observer keep
-        // syncStatus current.
-        _uiState.value = _uiState.value.copy(backupVerifyProgress = "Waiting for this session to upload…")
-        withTimeoutOrNull(SESSION_UPLOAD_WAIT_MS) {
-            uiState.first { it.syncStatus.isSettled() }
-        }
-        val (error, report) = backupVerifyOutcomeBox(backupVerifier.run { progress ->
-            _uiState.value = _uiState.value.copy(backupVerifyProgress = progress)
-        })
-        _uiState.value = _uiState.value.copy(
-            backupVerifyRunning = false,
-            backupVerifyProgress = null,
-            backupVerifyError = error,
-            backupVerifyReport = report,
-        )
     }
 
     /**
@@ -188,10 +120,7 @@ class SessionProgressViewModel @Inject constructor(
      */
     private fun pollSyncStatusWhilePending() {
         viewModelScope.launch {
-            while (_uiState.value.syncStatus == SessionSyncStatus.PENDING ||
-                _uiState.value.syncStatus == SessionSyncStatus.CHECKING ||
-                _uiState.value.isLoading
-            ) {
+            while (!_uiState.value.syncStatus.isSettled() || _uiState.value.isLoading) {
                 kotlinx.coroutines.delay(2_000L)
                 refreshSyncStatus()
             }

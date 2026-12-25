@@ -19,6 +19,7 @@ import com.mygymapp.data.repository.WorkoutRepository
 import android.content.Context
 import com.mygymapp.data.sync.EcgSyncLedgerRepository
 import com.mygymapp.data.sync.EcgSyncWorker
+import com.mygymapp.data.sync.InterruptedSendRestarter
 import com.mygymapp.data.sync.ReadinessSyncWorker
 import com.mygymapp.data.sync.RepoSyncWorker
 import com.mygymapp.data.sync.ScaleWeighInSyncWorker
@@ -107,6 +108,16 @@ enum class SessionExerciseCategory { WARMUP, DAILY, NORMAL }
  */
 internal fun tonnageChangePct(current: Double, previous: Double?): Double? =
     if (previous != null && previous > 0) ((current - previous) / previous) * 100.0 else null
+
+/**
+ * Direction of a % change *as displayed* (rounded to whole percent): 1 up, -1 down, 0 when
+ * it reads "0%", so a sub-0.5% change is shown as unchanged rather than as a gain or a loss.
+ */
+internal fun displayedChangeSign(pct: Double): Int = when {
+    pct >= 0.5 -> 1
+    pct <= -0.5 -> -1
+    else -> 0
+}
 
 /**
  * Variazione percentuale del miglior e1RM stimato rispetto al baseline, o null quando
@@ -207,6 +218,7 @@ class ActiveRoutineViewModel @Inject constructor(
     private val syncLedgerRepository: SyncLedgerRepository,
     private val syncConfigRepository: SyncConfigRepository,
     private val ecgSyncLedgerRepository: EcgSyncLedgerRepository,
+    private val interruptedSendRestarter: InterruptedSendRestarter,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
@@ -881,6 +893,7 @@ class ActiveRoutineViewModel @Inject constructor(
                         RepoSyncWorker.Scheduler.runExpedited(appContext, force = true)
                         com.mygymapp.data.sync.ReadinessSyncWorker.Scheduler.runExpedited(appContext, force = true)
                         com.mygymapp.data.sync.ScaleWeighInSyncWorker.Scheduler.runExpedited(appContext, force = true)
+                        interruptedSendRestarter.watch(force = true)
                     }
 
                     // Raw ECG handling (docs/SYNC.md "Fourth record type: raw ECG"): if a sync

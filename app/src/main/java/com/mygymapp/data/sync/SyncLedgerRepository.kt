@@ -243,7 +243,7 @@ class SyncLedgerRepository @Inject constructor(
 
     /**
      * Dead-letter for entries whose source file is gone for good (hand-deleted, reaped by
-     * maintenance, or an unresolvable relPath). Retrying every 4h forever would only burn
+     * maintenance, or an unresolvable relPath). Retrying at every app open would only burn
      * radio on a file that can never come back — EXPIRED drops it from `getPending()` with
      * the reason recorded. Same terminal state the ECG pipeline uses for missing files.
      */

@@ -513,6 +513,7 @@ All `MODE_PRIVATE`. None of these leave the device via Android Auto Backup
 | `sync_config_enc` | `bearerToken` | String (encrypted) | " | Shared secret sent as `Authorization: Bearer` on every sync POST |
 | `sync_config_enc` | `enabled` | Boolean (encrypted) | " | Sync stays dormant until explicitly turned on in Options, even with URL+token set |
 | `sync_config_enc` | `tarballManifestSha` | String (encrypted) | " | Last `X-Manifest-SHA256` seen from `GET /v1/repo/tarball`, for `?since=` incremental restore |
+| `backup_check` | `checkedAt`, `problems`, `notified` | Long/Int/String | [BackupCheckStatusRepository](../app/src/main/java/com/mygymapp/data/sync/BackupCheckStatusRepository.kt) | Last completed full backup check (manual or at app open) and the problems already notified. Disposable |
 | `powerlifting_schedule` | schedule state | String/Int | [PowerliftingScheduleRepository](../app/src/main/java/com/mygymapp/data/PowerliftingScheduleRepository.kt) | Powerlifting program position |
 | `known_polar_device` | known device id | String | [KnownPolarDeviceRepository](../app/src/main/java/com/mygymapp/data/polar/KnownPolarDeviceRepository.kt) | Last-connected Polar H10 for auto-reconnect — mirrored to `exercises/_devices.md`, self-heals from it after a reinstall |
 | `known_scale` | known address | String | [KnownScaleRepository](../app/src/main/java/com/mygymapp/data/scale/KnownScaleRepository.kt) | Last-connected BLE scale for auto-connect — mirrored to `exercises/_devices.md`, self-heals from it after a reinstall |

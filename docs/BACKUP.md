@@ -25,7 +25,7 @@ setup, and reliability properties wholesale. Only the deltas are spelled out her
 
 ## 1. Goal
 
-At the end of every session (and on a periodic net), the phone pushes to the server **only
+At the end of every session (and whenever the app is opened), the phone pushes to the server **only
 the files that changed since the last successful push** — hash-compared locally, exactly
 like `git` sends only changed blobs. The server writes the bytes and makes a git commit.
 Result:
@@ -65,7 +65,7 @@ through WorkManager with exponential backoff. This adds a **fifth pipeline** for
 ```
 NEW  data/sync/RepoLedgerRepository.kt     _sync/repo_state.yml
 NEW  data/sync/RepoSyncApi.kt              POST /v1/repo   (multipart, same shape as /v1/sessions)
-NEW  data/sync/RepoSyncWorker.kt           @HiltWorker, expedited + 4h periodic
+NEW  data/sync/RepoSyncWorker.kt           @HiltWorker, one-off runs only
 NEW  data/sync/RestoreApi.kt              GET /v1/manifest, GET /v1/file   (restore path)
      ExerciseRepository.save()/delete()   → repoLedger.requeueIfChanged() / .markDeleted()
      RoutineRepository.save()/delete()    → same
@@ -146,7 +146,7 @@ required; the content is identical so `git` may even detect the rename itself).
 | Routine deleted | `RoutineRepository.delete()` — `repoLedger.markDeleted(...)`. |
 | `rt-fixeddaily` auto-seed on first launch | Its `save()` path already runs → picked up automatically. |
 | End of session | `ActiveRoutineViewModel.registerRoutine()` — after the session save, calls `RepoSyncWorker.Scheduler.runExpedited(force = true)` (alongside the session / readiness / scale / ECG workers, all forced). End-of-session flushes the repo queue **whether the toggle is on or off** — see SYNC.md §1.5 / `shouldSyncRun`. |
-| 4-hourly periodic net | `MyGymApp.onCreate()` adds `RepoSyncWorker` to the `ensurePeriodic()` batch. The periodic run passes `force = false`, so with the toggle off it's a no-op. |
+| App opened | `AppOpenSync` starts `RepoSyncWorker` with `force = false`, so with the toggle off it's a no-op. |
 | "Verifica backup" / "Invia" (Options) | `verifyBackupRoundTrip()` POSTs directly; `resyncAll()` walks `exercises/`+`routines/` and forces every worker. Both bypass the toggle. |
 
 The `requeueIfChanged` / `markDeleted` **ledger write always happens** when a server is
@@ -319,8 +319,16 @@ Options lets the user explicitly select **USE PHONE VERSIONS** for reported conf
 The server accepts each selection only if the remote hash still equals the version shown;
 if it changed or disappeared, that file is skipped. **RESTORE** selects server versions;
 it first saves the previous phone file under `_conflicts/` and skips the overwrite if the
-local read, stash or subsequent local-change check fails. The end-of-session summary runs
-an audit only, without repair or overwrite.
+local read, stash or subsequent local-change check fails. The end-of-session summary
+only shows the delivery receipt of that session.
+
+`AppOpenSync` runs the same comparison and repair in the background when the app is opened
+and sync is on, at most every 30 minutes. It notifies only about differences that are not simply queued for upload, and
+does not repeat an unchanged notification. `BackupCheckStatusRepository` keeps the date and
+outcome of the last completed check, manual or at app open, for Options.
+
+Sessions from today or yesterday without `completedAt` or `sessionRpe` are left out of the
+comparison: uploading a workout in progress would make its final upload a conflict.
 
 ECG files are deleted on the phone after delivery. New receipts retain the hash of the
 uncompressed bytes so the server copy can still be checked. Older receipts have only the
@@ -425,11 +433,11 @@ case (then "Ripristina" brings back everything else, pairings included).
       `markRestored`; `DELETED_PENDING`/`DELETED_SENT` added to `SyncStatus`)
 - [x] `RepoSyncApi.kt` — multipart `POST /v1/repo`, `postUpsert` (file part) / `postDelete`
       (envelope only)
-- [x] `RepoSyncWorker.kt` (`@HiltWorker`) + `RepoSyncWorker.Scheduler` (expedited + 4h periodic)
+- [x] `RepoSyncWorker.kt` (`@HiltWorker`) + `RepoSyncWorker.Scheduler` (one-off runs)
 - [x] `RestoreApi.kt` — `GET /v1/manifest`, `GET /v1/file?relPath=…`
 - [x] Hooks: `ExerciseRepository.save/delete`, `RoutineRepository.save/delete` (rename path
       does new-upsert + old-tombstone), `ActiveRoutineViewModel.registerRoutine()` expedited
-      trigger, `MyGymApp.onCreate()` periodic batch
+      trigger, `AppOpenSync`
 - [x] `OptionsViewModel` / `OptionsScreen` — "Schede/esercizi" count in the pending list,
       "Ripristina" (confirm dialog + result summary via `restoreFromServer()`),
       `resyncAll()` walks `exercises/` + `routines/`

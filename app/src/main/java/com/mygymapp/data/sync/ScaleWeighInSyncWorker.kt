@@ -5,11 +5,9 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mygymapp.BuildConfig
@@ -41,7 +39,6 @@ class ScaleWeighInSyncWorker @AssistedInject constructor(
     companion object {
         private const val TAG = "ScaleWeighInSyncWorker"
         private const val UNIQUE_EXPEDITED_NAME = "scale-sync-expedited"
-        private const val UNIQUE_PERIODIC_NAME = "scale-sync-periodic"
 
         /** Exposed so the Options screen can observe completion and refresh its status line. */
         const val EXPEDITED_WORK_NAME = UNIQUE_EXPEDITED_NAME
@@ -49,7 +46,7 @@ class ScaleWeighInSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         // See docs/SYNC.md §1.5 + [shouldSyncRun]. Toggle OFF ⇒ only a forced run drains
-        // the queue (session finalize / manual send); periodic net is a no-op.
+        // the queue (session finalize / manual send); the app-open pass is a no-op.
         val force = inputData.getBoolean(SYNC_FORCE_KEY, false)
         if (!shouldSyncRun(config.isConfigured(), config.isEnabled(), force)) {
             return@withContext Result.success()
@@ -62,7 +59,7 @@ class ScaleWeighInSyncWorker @AssistedInject constructor(
         if (pending.isEmpty()) return@withContext Result.success()
 
         val preflight = healthProbe.check(serverUrl, token)
-        if (!preflight.available) return@withContext Result.retry()
+        if (!preflight.available) return@withContext retryOrWaitForNextOpen()
 
         SyncUploadFiles(applicationContext.cacheDir).use { uploads ->
             var anyFailure = false
@@ -106,7 +103,7 @@ class ScaleWeighInSyncWorker @AssistedInject constructor(
                 }
             }
 
-            if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+            if (anyFailure || ledger.getPending().isNotEmpty()) retryOrWaitForNextOpen() else Result.success()
         }
     }
 
@@ -117,28 +114,18 @@ class ScaleWeighInSyncWorker @AssistedInject constructor(
 
         /** [force] `true` bypasses the "Sincronizzazione attiva" toggle for this run —
          *  session finalize / manual send only. */
-        fun runExpedited(context: Context, force: Boolean = false) {
+        fun runExpedited(context: Context, force: Boolean = false, restart: Boolean = false): Operation {
             val request = OneTimeWorkRequestBuilder<ScaleWeighInSyncWorker>()
                 .setConstraints(constraints)
                 .setInputData(androidx.work.workDataOf(SYNC_FORCE_KEY to force))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context)
+            return WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     UNIQUE_EXPEDITED_NAME,
-                    if (force) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+                    sendWorkPolicy(force, restart),
                     request,
                 )
-        }
-
-        /** Durability net — see [ReadinessSyncWorker.Scheduler.ensurePeriodic] for the reasoning. */
-        fun ensurePeriodic(context: Context) {
-            val request = PeriodicWorkRequestBuilder<ScaleWeighInSyncWorker>(4, TimeUnit.HOURS)
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
-            WorkManager.getInstance(context)
-                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
 }

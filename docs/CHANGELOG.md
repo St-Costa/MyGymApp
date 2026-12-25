@@ -2,6 +2,14 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 219 — Fine sessione senza attese, controlli solo all'apertura dell'app
+
+A fine sessione l'app invia i dati e mostra solo la conferma del server; il confronto completo di tutti i file non parte più in quel momento. Rimossi i cinque lavori periodici che si attivavano ogni 4 ore, cancellando anche quelli già programmati dalle versioni precedenti. Al loro posto `AppOpenSync` lavora quando l'app viene aperta: cerca le sessioni registrate ma mai accodate, invia ciò che è in coda, confronta tutto col server e ricarica i file mancanti; non riparte se l'ultimo controllo ha meno di 30 minuti. Avvisa con una notifica solo per conflitti o file non recuperabili, senza ripeterla se i problemi sono gli stessi. I tentativi dopo un invio fallito si fermano dopo circa 15 minuti: i dati restano in coda fino alla prossima apertura. Options mostra data ed esito dell'ultimo controllo. `collectBackupInventory` esclude le sessioni recenti non ancora registrate: ripararle durante l'allenamento avrebbe messo sul server una copia parziale e fatto rifiutare come conflitto quella finale (rischio già presente con "Verify & Repair"). Quando Android interrompe un invio a metà (3 fine sessione su 13 a dicembre), `InterruptedSendRestarter` lo fa ripartire subito invece di attendere i 30 secondi di WorkManager, e registra il motivo in `app.log`; `SyncWorker` non scambia più l'interruzione per un file mancante. Test su inventario, filtro delle notifiche, intervallo, limite dei tentativi e invii interrotti.
+
+## Phase 218 — Variazione 0% in grigio
+
+Durante la sessione, le variazioni di tonnellaggio (T) e massimale (RM) mostrate come 0% sono grigie invece che rosse. Conta il valore arrotondato: anche +0,3% o -0,3% si leggono 0% e restano grigi (`displayedChangeSign`, con test).
+
 ## Phase 217 — Backup: falso conflitto sulle assenze
 
 "Verify & Repair" caricava i file mancanti senza registrarli nel ledger: `_absences.yaml`, riparato così il 22/12, non aveva un hash confermato e la modifica successiva veniva rifiutata dal server come conflitto. Ora `BackupVerifier` registra con `RepoLedgerRepository.confirmOnServer` l'hash di ogni esercizio, routine e file assenze che coincide col server. Anche `markSent` conserva l'hash consegnato quando il file cambia durante l'invio, altro caso che portava allo stesso conflitto. Nel riepilogo le righe informative sugli ECG presenti solo sul server non sono più rosse. Un conflitto già presente va risolto una volta da Options con "USE PHONE VERSIONS". Aggiunti tre test in `RepoLedgerRepositoryTest`. Suite verde (JDK 21).

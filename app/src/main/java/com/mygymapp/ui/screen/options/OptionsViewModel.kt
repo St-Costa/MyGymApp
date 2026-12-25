@@ -20,6 +20,8 @@ import com.mygymapp.data.sync.EcgSyncLedgerRepository
 import com.mygymapp.data.sync.EcgSyncWorker
 import com.mygymapp.data.sync.ReadinessLedgerRepository
 import com.mygymapp.data.sync.ReadinessSyncWorker
+import com.mygymapp.data.sync.BackupCheckStatus
+import com.mygymapp.data.sync.BackupCheckStatusRepository
 import com.mygymapp.data.sync.BackupVerifier
 import com.mygymapp.data.sync.BackupVerifyReport
 import com.mygymapp.data.sync.backupVerifyOutcomeBox
@@ -98,6 +100,8 @@ data class OptionsUiState(
     val backupVerifyError: String? = null,          // set instead of report on a hard failure
     val backupVerifyReport: BackupVerifyReport? = null,
     val backupResolveMessage: String? = null,
+    /** Last completed full check, manual or at app open (AppOpenSync). */
+    val lastBackupCheck: BackupCheckStatus? = null,
     // ECG debug send (docs/SYNC.md "Fourth record type: raw ECG")
     val ecgDebugRecording: Boolean = false,
     val ecgDebugSecondsLeft: Int = 0,
@@ -134,6 +138,7 @@ class OptionsViewModel @Inject constructor(
     private val dataChangedSignal: DataChangedSignal,
     private val homeStateLoader: HomeStateLoader,
     private val backupVerifier: BackupVerifier,
+    private val backupCheckStatusRepository: BackupCheckStatusRepository,
     private val fileManager: FileManager,
     private val polarManager: PolarManager,
     private val appLogger: AppLogger,
@@ -171,7 +176,7 @@ class OptionsViewModel @Inject constructor(
      * worker went on to deliver all 58 within seconds. Observing WorkManager's own state
      * for the expedited work name means the status line refreshes itself the moment the
      * worker actually completes, regardless of who triggered it (auto-enqueue on session
-     * end, "Resync all", or the periodic durability net).
+     * end, "Resync all", or the pass at app open).
      */
     private fun observeSyncWorkerCompletion() {
         val workManager = WorkManager.getInstance(appContext)
@@ -197,7 +202,7 @@ class OptionsViewModel @Inject constructor(
      * *specific* unique WorkManager job transitions to a finished state, which can miss
      * cases where the pending count changed for another reason (e.g. a worker still
      * `ENQUEUED` waiting on network constraints never reaches `isFinished` on this launch,
-     * or the periodic durability net running in the background fires while this screen
+     * or the app-open pass running in the background fires while this screen
      * isn't observing it at all). A light poll while the screen is open — cheap, since
      * every ledger read is a small local YAML file — keeps the pending list from ever
      * looking silently stuck.
@@ -338,6 +343,7 @@ class OptionsViewModel @Inject constructor(
                 syncEcgPending = ecg.size,
                 syncRepoPending = repo.size,
                 syncLastSuccessAt = lastSuccess,
+                lastBackupCheck = backupCheckStatusRepository.last(),
                 syncLastError = lastError?.let {
                     val detail = if (it.third.startsWith("HTTP 404"))
                         "Server needs an update for safe sync" else it.third

@@ -29,6 +29,15 @@ class ActiveRoutineBadgesTest {
     }
 
     @Test
+    fun `displayedChangeSign treats anything shown as 0 percent as unchanged`() {
+        for (pct in listOf(0.0, -0.0, 0.49, -0.49)) assertEquals(0, displayedChangeSign(pct))
+        assertEquals(1, displayedChangeSign(0.5))
+        assertEquals(-1, displayedChangeSign(-0.5))
+        assertEquals(1, displayedChangeSign(14.0))
+        assertEquals(-1, displayedChangeSign(-14.0))
+    }
+
+    @Test
     fun `tonnageChangePct returns null without a comparable baseline`() {
         // Primo dato: nessun baseline -> niente badge, la riga mostra "primo dato".
         assertNull(tonnageChangePct(2500.0, null))

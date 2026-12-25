@@ -119,7 +119,7 @@ class MainViewModel @Inject constructor(
             // day. Cheap: only unfinalized sessions are touched.
             val ghosts = workoutRepository.deleteUnfinalizedSessions()
             // A swept ghost's ECG ledger row (if any) can never upload — dead-letter it
-            // now instead of letting the 4h worker retry a file that no longer exists.
+            // now instead of letting the worker retry a file that no longer exists.
             ghosts.deletedSessionIds.forEach { id ->
                 ecgSyncLedgerRepository.markDead(id, "ghost session deleted at boot")
             }

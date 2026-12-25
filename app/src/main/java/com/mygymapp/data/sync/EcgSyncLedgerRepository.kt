@@ -190,7 +190,7 @@ class EcgSyncLedgerRepository @Inject constructor(
      * Dead-letter for entries whose source can never come back (the `.ecg` file is gone
      * and the session with it — ghost-swept, pruned, or hand-deleted). Moves to `EXPIRED`
      * (out of `getPending`, like the 30-day age cap) with the reason recorded, instead of
-     * `markFailed` + `Result.retry()` forever on the 4h period. No-op for unknown ids.
+     * `markFailed` + `Result.retry()` at every app open. No-op for unknown ids.
      */
     suspend fun markDead(id: String, reason: String, expected: EcgSyncLedgerEntry? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {

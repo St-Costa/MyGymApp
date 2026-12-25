@@ -5,11 +5,9 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mygymapp.BuildConfig
@@ -76,7 +74,6 @@ class RepoSyncWorker @AssistedInject constructor(
     companion object {
         private const val TAG = "RepoSyncWorker"
         private const val UNIQUE_EXPEDITED_NAME = "repo-sync-expedited"
-        private const val UNIQUE_PERIODIC_NAME = "repo-sync-periodic"
 
         /** Exposed so the Options screen can observe completion and refresh its status line. */
         const val EXPEDITED_WORK_NAME = UNIQUE_EXPEDITED_NAME
@@ -85,7 +82,7 @@ class RepoSyncWorker @AssistedInject constructor(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         RepoSyncCoordinator.withLock {
         // See docs/SYNC.md §1.5 + [shouldSyncRun]. With the "Sincronizzazione attiva" toggle
-        // OFF, only a forced run drains the queue — the periodic net is a no-op, and a
+        // OFF, only a forced run drains the queue — the app-open pass is a no-op, and a
         // catalogue edit no longer kicks an upload (RepoLedgerRepository still queues it, so
         // it rides out on the next end-of-session sync or "Invia"). A forced
         // run is set by registerRoutine() (finalize) and the manual send buttons.
@@ -101,7 +98,7 @@ class RepoSyncWorker @AssistedInject constructor(
         if (pending.isEmpty()) return@withLock Result.success()
 
         val preflight = healthProbe.check(serverUrl, token)
-        if (!preflight.available) return@withLock Result.retry()
+        if (!preflight.available) return@withLock retryOrWaitForNextOpen()
 
         // Build the bulk request. An `upsert` whose file vanished between enqueue and now
         // has a `delete` tombstone queued separately — retire the stale upsert here, don't
@@ -131,7 +128,7 @@ class RepoSyncWorker @AssistedInject constructor(
                 }
             }
             if (bulkEntries.isEmpty()) {
-                return@withLock if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+                return@withLock if (anyFailure || ledger.getPending().isNotEmpty()) retryOrWaitForNextOpen() else Result.success()
             }
 
             val runId = System.nanoTime().toString(16)
@@ -174,7 +171,7 @@ class RepoSyncWorker @AssistedInject constructor(
 
             val durationMs = System.currentTimeMillis() - startedAt
             appLogger.i(TAG, "run=$runId finish entries=${bulkEntries.size} bytes=$bytes durationMs=$durationMs failed=$anyFailure")
-            if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+            if (anyFailure || ledger.getPending().isNotEmpty()) retryOrWaitForNextOpen() else Result.success()
         }
         }
     }
@@ -190,28 +187,18 @@ class RepoSyncWorker @AssistedInject constructor(
          * dati in coda"). A plain edit-triggered nudge passes `false` and does nothing while
          * the toggle is off.
          */
-        fun runExpedited(context: Context, force: Boolean = false) {
+        fun runExpedited(context: Context, force: Boolean = false, restart: Boolean = false): Operation {
             val request = OneTimeWorkRequestBuilder<RepoSyncWorker>()
                 .setConstraints(constraints)
                 .setInputData(androidx.work.workDataOf(SYNC_FORCE_KEY to force))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context)
+            return WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     UNIQUE_EXPEDITED_NAME,
-                    if (force) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+                    sendWorkPolicy(force, restart),
                     request,
                 )
-        }
-
-        /** Durability net — see [SyncWorker.Scheduler.ensurePeriodic] for the reasoning. */
-        fun ensurePeriodic(context: Context) {
-            val request = PeriodicWorkRequestBuilder<RepoSyncWorker>(4, TimeUnit.HOURS)
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
-            WorkManager.getInstance(context)
-                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
 }

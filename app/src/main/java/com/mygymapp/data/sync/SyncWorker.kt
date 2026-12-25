@@ -5,11 +5,9 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mygymapp.BuildConfig
@@ -17,6 +15,7 @@ import com.mygymapp.data.repository.WorkoutRepository
 import com.mygymapp.data.util.AppLogger
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -32,8 +31,8 @@ import java.util.concurrent.TimeUnit
  * `completionSaved`/`onCleared()` save patterns elsewhere in this codebase).
  *
  * Both `stored` and `duplicate` server responses count as success (idempotent receiver —
- * see `docs/SYNC.md` §2.2/§3.3). No cap on retry attempts: a personal self-hosted server
- * being down for a while is expected and should catch up whenever it's back, not give up.
+ * see `docs/SYNC.md` §2.2/§3.3). WorkManager retries for about 15 minutes; after that the
+ * entry stays queued until the app is next opened ([AppOpenSync]).
  */
 @HiltWorker
 class SyncWorker @AssistedInject constructor(
@@ -49,13 +48,12 @@ class SyncWorker @AssistedInject constructor(
 
     companion object {
         private const val TAG = "SyncWorker"
-        private const val UNIQUE_PERIODIC_NAME = "sync-periodic"
         private const val UNIQUE_EXPEDITED_NAME = "sync-expedited"
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         // See docs/SYNC.md §1.5 + [shouldSyncRun]. With "Sincronizzazione attiva" OFF, only a
-        // forced run drains the queue: the 4h periodic net is a no-op, and a session that
+        // forced run drains the queue: the app-open pass is a no-op, and a session that
         // finished while OFF is delivered only because registerRoutine() forces this run.
         // "Resync all" / "Verifica backup" also force. Queued entries are never lost — they
         // wait for the next forced run.
@@ -66,26 +64,25 @@ class SyncWorker @AssistedInject constructor(
         val serverUrl = config.serverUrl()
         val token = config.bearerToken()
 
-        // The source file is durable before enqueue; a process death in between
-        // must not orphan a registered session forever. Respect the sync gate above.
-        val registered = workoutRepository.getAllCompletedSessions().filter { it.sessionRpe != null }
-        ledger.ensureAllQueued(registered.map { session ->
-            Triple(session.id, workoutRepository.relPathFor(session), workoutRepository.fileFor(session))
-        })
         val pending = ledger.getPending()
         if (pending.isEmpty()) return@withContext Result.success()
 
         val preflight = healthProbe.check(serverUrl, token)
-        if (!preflight.available) return@withContext Result.retry()
+        if (!preflight.available) return@withContext retryOrWaitForNextOpen()
 
         SyncUploadFiles(applicationContext.cacheDir).use { uploads ->
             var anyFailure = false
             for (entry in pending) {
-                val session = runCatching {
+                val session = try {
                     val sessionId = entry.sessionId
                     val date = entry.relPath.substringAfterLast('/').take(10)
                     workoutRepository.getSession(sessionId, LocalDate.parse(date))
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    // Stopped by the system mid-read: not a missing file.
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
 
                 val sourceFile = session?.let { workoutRepository.fileFor(it) }
                 if (session == null || sourceFile == null || !sourceFile.exists()) {
@@ -137,11 +134,11 @@ class SyncWorker @AssistedInject constructor(
 
             // WorkManager's own exponential backoff (configured at enqueue time) handles
             // spacing out retries — returning retry() here just triggers that backoff.
-            if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+            if (anyFailure || ledger.getPending().isNotEmpty()) retryOrWaitForNextOpen() else Result.success()
         }
     }
 
-    /** Enqueues one-off and periodic [SyncWorker] runs. Call from app start and after each enqueue. */
+    /** Enqueues one-off [SyncWorker] runs. Call after each enqueue; [AppOpenSync] does at app open. */
     object Scheduler {
         /** Exposed so the Options screen can observe completion and refresh its status line. */
         const val EXPEDITED_WORK_NAME = UNIQUE_EXPEDITED_NAME
@@ -155,28 +152,18 @@ class SyncWorker @AssistedInject constructor(
          * toggle for this run — pass it only from session finalize / a manual "send all"
          * button. An edit-triggered nudge passes `false`.
          */
-        fun runExpedited(context: Context, force: Boolean = false) {
+        fun runExpedited(context: Context, force: Boolean = false, restart: Boolean = false): Operation {
             val request = OneTimeWorkRequestBuilder<SyncWorker>()
                 .setConstraints(constraints)
                 .setInputData(androidx.work.workDataOf(SYNC_FORCE_KEY to force))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context)
+            return WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     UNIQUE_EXPEDITED_NAME,
-                    if (force) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+                    sendWorkPolicy(force, restart),
                     request,
                 )
-        }
-
-        /** Durability net: catches anything the expedited run couldn't send. Idempotent to call repeatedly. */
-        fun ensurePeriodic(context: Context) {
-            val request = PeriodicWorkRequestBuilder<SyncWorker>(4, TimeUnit.HOURS)
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
-            WorkManager.getInstance(context)
-                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
 }

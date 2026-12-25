@@ -11,18 +11,27 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
+import com.mygymapp.data.sync.AppOpenSync
 import com.mygymapp.data.util.Breadcrumbs
 import com.mygymapp.data.util.describeRoute
 import com.mygymapp.ui.navigation.AppNavigation
 import com.mygymapp.ui.theme.MyGymAppTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject lateinit var appOpenSync: AppOpenSync
+
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* permission granted or denied — service still runs, notification may not show */ }
+
+    override fun onStart() {
+        super.onStart()
+        appOpenSync.onAppOpened()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

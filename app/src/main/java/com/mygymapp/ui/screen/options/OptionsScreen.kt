@@ -272,7 +272,7 @@ private fun SoundSection(
 /** Just the server connection settings: URL, token, sync on/off, "test connection". Every
  * other sync-related control (debug ECG, pending queue, resync, diagnostics) lives grouped
  * with the other debug tools. Also shows the pending-sync queue and a manual "send
- * now" action — but only while sync is OFF, since with it on the periodic workers already
+ * now" action — but only while sync is OFF, since with it on every enqueue and app open already
  * drain the queue on their own (every few hours) and the button would be redundant. */
 @Composable
 private fun ServerSettingsSection(
@@ -368,10 +368,22 @@ private fun ServerSettingsSection(
 
             // Full-store backup round-trip: keep this with the server connection controls.
             Text(
-                "Compare local data with the server and repair missing files. Conflicts are reported without overwriting.",
+                "Compare local data with the server and repair missing files. Conflicts are reported without overwriting. " +
+                    "With sync on, this also runs when you open the app.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            uiState.lastBackupCheck?.let { last ->
+                Text(
+                    "Last check: " + java.time.Instant.ofEpochMilli(last.checkedAtMillis)
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) +
+                        if (last.problems == 0) " · all aligned" else " · problems: ${last.problems}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (last.problems == 0) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.error,
+                )
+            }
             OutlinedButton(
                 onClick = onVerifyBackup,
                 enabled = configured && !uiState.backupVerifyRunning,

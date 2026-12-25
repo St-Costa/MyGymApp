@@ -119,8 +119,12 @@ still run on `viewModelScope`; their eligibility/read-modify-write is now atomic
 Phase 208: `finalizeSession` is suspending and awaited under the same mutex as
 exercise results and registration. It never launches an independent write. FINISH
 is single-flight; failure leaves a retryable error and emits no success event.
-An allowed `SyncWorker` run reconciles registered files with the ledger to recover
-process death between durable save and enqueue.
+`AppOpenSync` reconciles registered files with the ledger at app open to recover process
+death between durable save and enqueue. `SyncWorker` does not (Phase 219): the scan parses
+the whole history and would delay the session that was just queued.
+
+**No scheduled background work.** Sync runs only when the app is opened or right after a user
+action, with bounded retries. Do not add `PeriodicWorkRequest`s or alarms.
 
 `ActiveRoutineViewModel.registerRoutine()` reloads the session from disk multiple times
 (once in `finalizeSession()`, again right before the final ECG-metrics save) — each reload

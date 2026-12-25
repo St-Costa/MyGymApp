@@ -8,11 +8,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.mygymapp.data.repository.WorkoutRepository
-import com.mygymapp.data.sync.EcgSyncWorker
-import com.mygymapp.data.sync.ReadinessSyncWorker
-import com.mygymapp.data.sync.RepoSyncWorker
-import com.mygymapp.data.sync.ScaleWeighInSyncWorker
-import com.mygymapp.data.sync.SyncWorker
+import com.mygymapp.data.sync.AppOpenSync
 import com.mygymapp.data.util.AppLogger
 import com.mygymapp.data.util.CrashReporter
 import com.mygymapp.ui.screen.main.HomeStateLoader
@@ -61,17 +57,7 @@ class MyGymApp : Application(), ImageLoaderFactory, Configuration.Provider {
             crashReporter.get().recordPreviousExits()
             crashReporter.get().pruneReports()
         }
-        // Durability net: catches anything an expedited send couldn't deliver (server
-        // down, phone off tailnet, app killed before the one-off ran). Retries every 4h
-        // indefinitely — this is what keeps data flowing in when the self-hosted server
-        // is only up intermittently (e.g. only running on a dev machine for now), not
-        // just for brief outages.
-        SyncWorker.Scheduler.ensurePeriodic(this)
-        ReadinessSyncWorker.Scheduler.ensurePeriodic(this)
-        ScaleWeighInSyncWorker.Scheduler.ensurePeriodic(this)
-        EcgSyncWorker.Scheduler.ensurePeriodic(this)
-        // Fifth pipeline: full-store backup of exercises/routines (docs/BACKUP.md).
-        RepoSyncWorker.Scheduler.ensurePeriodic(this)
+        AppOpenSync.cancelLegacyPeriodicWork(this)
 
         // Cold-start warm-up. The home screen's first data load pays a one-off tax the rest
         // of the session doesn't: spinning up Dispatchers.IO, class-loading snakeyaml + the

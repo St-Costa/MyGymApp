@@ -142,10 +142,10 @@ Phase 208: worker outcomes compare the exact drained entry under the ledger mute
 including path/op/hash, before applying success or failure. Replaced entries stay
 pending; ECG deletion requires an accepted receipt. Uploads hash and send immutable
 file snapshots. Quoted YAML strings escape backslashes/controls from server errors.
-An allowed session-worker run reconciles registered files (completedAt and RPE
+The app-open pass (`AppOpenSync`) reconciles registered files (completedAt and RPE
 present) with the ledger, recovering save→enqueue crashes without resetting unchanged
 SENT rows. This follows the normal configured/enabled/force gate. The summary reads
-actual delivery receipts even while periodic sync is OFF.
+actual delivery receipts even while automatic sync is OFF.
 
 New small file-based ledger, following the project's "no database" convention rather than
 introducing Room for one small table:
@@ -197,21 +197,30 @@ the one thing that matters — "have I successfully handed this exact content to
 
 ### 1.3 Delivery worker
 
-A `SyncWorker : CoroutineWorker`, scheduled two ways:
+A `SyncWorker : CoroutineWorker`, started two ways and **never on a schedule** (Phase 219;
+up to 1.218 it also woke every 4 hours):
 
 - **Expedited one-off** enqueued right after `syncQueue.enqueue(sessionId)` — tries to
   send promptly if network+tailnet are available, so data usually lands within seconds of
   session end, not just "eventually this week."
-- **Periodic** (e.g. every 4 hours, `ExistingPeriodicWorkPolicy.KEEP`) as the durability
-  net — catches anything the expedited attempt couldn't send (phone off tailnet, server
-  down, app killed before the one-off ran).
+- **When the app comes to the foreground**: `AppOpenSync`, called by `MainActivity.onStart`,
+  is the durability net. In the background it queues registered sessions missing from the
+  ledger, starts the five workers, waits for them (30 s at most), then runs the full
+  comparison of BACKUP.md §3.7. It does nothing if a check completed in the last 30 minutes.
 
 Constraints: `NetworkType.CONNECTED` (WorkManager constraint). No tailnet-specific
 constraint exists in WorkManager — connectivity to the *tailnet* specifically is verified
 by the request itself failing/succeeding, not pre-checked. This is fine: a failed attempt
 (server unreachable) just leaves the ledger entry `PENDING`/`FAILED` and WorkManager's own
-backoff policy (`BackoffPolicy.EXPONENTIAL`, e.g. starting at 30s, capped at the periodic
-interval) retries later without any custom logic.
+backoff policy (`BackoffPolicy.EXPONENTIAL`, starting at 30s) retries up to 5 times, about 15 minutes in
+all (`retryOrWaitForNextOpen`). After that nothing wakes the phone: the entry waits for the
+next app open, or for the next forced run if the toggle is off.
+
+**Stopped is not failed.** Android can stop a worker mid-send, and WorkManager then applies the
+same 30 s backoff. `InterruptedSendRestarter` watches the five workers for 60 s after an
+end-of-session or app-open send, restarts a stopped one at once (3 times at most) and logs
+`stopReason` under the `InterruptedSend` tag. Inside a worker, never turn a
+`CancellationException` into "file not found" (`runCatching` around a suspend call does).
 
 Worker logic per pending ledger entry:
 
@@ -227,11 +236,10 @@ Worker logic per pending ledger entry:
 5. On non-2xx or exception: ledger entry → `FAILED`, `attempts += 1`, `lastError` recorded,
    `lastAttemptAt` updated. Left as `PENDING`-equivalent for the next worker run (i.e.
    `FAILED` is still eligible for retry — it's a status for user-visible diagnostics, not a
-   dead-letter state). No cap on retry count for v1 — a self-hosted personal server being
-   down for a while is expected and should just catch up whenever it's back, not give up.
+   dead-letter state). It is retried at every app open, however long the server was down.
    The one exception is a missing source file (hand-deleted or reaped): that entry is
    dead-lettered via `markDead()` (→ `EXPIRED`, out of `getPending()`) instead of retried
-   every 4h forever — a file that can never come back. Same rule in all four workers.
+   forever — a file that can never come back. Same rule in all four workers.
 
 ### 1.4 Request shape
 
@@ -292,7 +300,7 @@ than inventing a new one):
   |---|---|---|
   | catalogue edit (`Exercise`/`RoutineRepository.save`), readiness measurement, weigh-in, loose/debug ECG | **queued in the ledger, no upload** | queued + expedited upload |
   | **end of session** (`ActiveRoutineViewModel.registerRoutine()`) | **forces every worker** — the session *and* whatever else is queued (readiness / scale / repo / ECG) all flush | same |
-  | 4h periodic net (`ensurePeriodic`) | **no-op** (`force` unset) | drains normally |
+  | app opened (`AppOpenSync`: queues, then full comparison) | **no-op** | runs |
   | "Invia", "Verifica backup", flipping the toggle to ON | force, always run | force, always run |
 
   So the toggle now means: *"while off, the only thing that reaches the server is a
@@ -495,22 +503,20 @@ the HTTP response, not before the request.
 
 ### 3.2 Server down / unreachable (off tailnet, box rebooting, etc.)
 WorkManager's own retry/backoff handles this without custom code — request fails, entry
-stays retryable, periodic worker keeps trying. Nothing is lost; delivery is delayed, not
+stays retryable, and the next app open tries again. Nothing is lost; delivery is delayed, not
 dropped. This is the main reason a local durable queue was chosen over "just try to send
 and shrug on failure."
 
 This is not just a theoretical case: the server has been intermittently offline for
 extended stretches (multi-day) in practice while its own analysis/GUI side is built out on
 a dev machine rather than run continuously. All three sync pipelines (sessions, readiness,
-scale) have their own 4-hourly periodic durability net for exactly this — WorkManager's
-backoff between retries is capped around 5 hours regardless of the requested interval, so
-in the worst case a queued item gets retried roughly every few hours indefinitely, never
-giving up, for as long as the server stays down. `AppLogger` records every attempt
+scale) keep their queue on disk for exactly this: after about 15 minutes of retries the
+phone stops trying, and each app open sends whatever is still queued. `AppLogger` records every attempt
 (success and failure) so a multi-day gap can be reviewed after the fact — see
 `adb shell run-as com.mygymapp cat files/gymdata/logs/app.log`, filtering for `SyncWorker`
 / `ReadinessSyncWorker` / `ScaleWeighInSyncWorker` — and "Invia" in
 Options exists specifically to force a fresh attempt across all three once the server is
-confirmed back up, rather than waiting for the next periodic tick.
+confirmed back up, rather than waiting for the next app open.
 
 ### 3.3 Retry produces a duplicate delivery
 Content-hash idempotency check (§2.2 step 4) makes a duplicate POST a safe no-op
@@ -719,19 +725,12 @@ Trigger is immediate, not batched with a session: readiness fires once per HR co
 day — this is the point of keeping it separate from session sync, which only fires at
 workout end.
 
-Same 4-hourly periodic durability net as sessions (`ReadinessSyncWorker.Scheduler.ensurePeriodic()`,
-scheduled at app start alongside the other two in `MyGymApp.onCreate()`). Originally
-shipped without one on the reasoning that a missed send would just wait for the next HR
-connect — but the self-hosted server is expected to be offline for days at a stretch while
-its own analysis/GUI side is still being built, so the periodic net matters here just as
-much as it does for sessions: it's what keeps retrying regularly even if the app is never
-force-killed-and-relaunched (which would otherwise be the only other trigger for a stuck
-expedited work item).
+Same durability net as sessions: `AppOpenSync` starts it at every app open (§1.3).
 
 Toggle behaviour is the shared `shouldSyncRun` rule (§1.5): with sync off `PolarManager`
 still writes the readiness ledger entry (gated only by `isConfigured()`) but doesn't
 expedite; `ReadinessSyncWorker` then only drains on a forced run (end of session, "Invia
-dati in coda", toggle→on) — the 4h periodic net is a no-op while off. No "resync all
+dati in coda", toggle→on) — the app-open pass is a no-op while off. No "resync all
 readiness" UI action exists yet (unlike sessions) — add one the same way if backfilling old
 readiness events is ever needed.
 
@@ -794,11 +793,7 @@ correctly without any special-casing.
 | `SyncWorker` | `ReadinessSyncWorker` | `ScaleWeighInSyncWorker` |
 | `ActiveRoutineViewModel.registerRoutine()` | `PolarManager.finishReadinessMeasurement()` | `BleScaleManager.maybeSaveWeighIn()` |
 
-Same 4-hourly periodic durability net as sessions and readiness
-(`ScaleWeighInSyncWorker.Scheduler.ensurePeriodic()`) — same reasoning: the server is
-expected offline for extended stretches, so all three record types need a net that keeps
-retrying on its own rather than depending on the next natural trigger (a workout, an HR
-connect, a weigh-in) to notice a stuck send.
+Same durability net as sessions and readiness: `AppOpenSync` at every app open (§1.3).
 
 ### Server-side spec
 
@@ -860,7 +855,7 @@ changes **when** the file is deleted, not whether:
 - **New: missing-file entries are dead-lettered, never retried.** `EcgSyncWorker` calls
   `EcgSyncLedgerRepository.markDead()` (→ `EXPIRED`, out of `getPending`) when the `.ecg`
   is gone — the recording window ends at finalize, so the file can never reappear and
-  `markFailed` + `retry()` would wake the radio every 4h forever (this is what the
+  `markFailed` + `retry()` would use the radio at every app open (this is what the
   ghost-sweep's `.ecg` cleanup used to cause). The reason records whether the session
   file survives (`WorkoutRepository.sessionFileExists()`); swept sessions are additionally
   marked dead at boot by `MainViewModel` (`GhostSweepResult.deletedSessionIds`).
@@ -874,9 +869,7 @@ changes **when** the file is deleted, not whether:
 | `SyncWorker` | `ReadinessSyncWorker` | `ScaleWeighInSyncWorker` | `EcgSyncWorker` |
 | `ActiveRoutineViewModel.registerRoutine()` | `PolarManager.finishReadinessMeasurement()` | `BleScaleManager.maybeSaveWeighIn()` | `ActiveRoutineViewModel.registerRoutine()` (enqueue only — deletion moved to `EcgSyncWorker`) |
 
-Same 4-hourly periodic durability net as the other three
-(`EcgSyncWorker.Scheduler.ensurePeriodic()`, scheduled alongside the others in
-`MyGymApp.onCreate()`).
+Same durability net as the other three: `AppOpenSync` at every app open (§1.3).
 
 Two differences from the shared `SyncLedgerEntry`/multipart pattern:
 
@@ -962,8 +955,7 @@ Full design (phone + server): **[docs/BACKUP.md](BACKUP.md)**. Server-side brief
 `MyGymApp_server` repo: [docs/backup-server-brief.md](backup-server-brief.md). New classes:
 `RepoLedgerRepository` (`_sync/repo_state.yml`), `RepoSyncApi` (`POST /v1/repo`),
 `RepoSyncWorker`, `RestoreApi` (`GET /v1/manifest`, `GET /v1/file`). Hooked into
-`ExerciseRepository`/`RoutineRepository` `save()`/`delete()`, `MyGymApp.onCreate()`'s
-periodic batch, and `ActiveRoutineViewModel.registerRoutine()`'s expedited nudge. Options
+`ExerciseRepository`/`RoutineRepository` `save()`/`delete()`, `AppOpenSync`, and `ActiveRoutineViewModel.registerRoutine()`'s expedited nudge. Options
 gains a "Schede/esercizi" pending bullet and a "Ripristina" restore action.
 
 **Phase 90 — batch endpoints.** The N-round-trip loops are now one request each where the
@@ -990,7 +982,7 @@ Phone side (this repo, package `data/sync/`):
 - [x] `SyncLedgerEntry.kt` / `SyncLedgerRepository.kt` — ledger read/write (`gymdata/_sync/state.yml`)
 - [x] `SyncApi.kt` — OkHttp client for the multipart POST + `/health` check
 - [x] `SyncWorker.kt` (`@HiltWorker`) + `SyncWorker.Scheduler` — expedited one-off on
-      enqueue, periodic (4h) durability net, both via WorkManager with exponential backoff
+      enqueue, via WorkManager with bounded exponential backoff; `AppOpenSync` as durability net
 - [x] `MyGymApp` is now a `Configuration.Provider` (`HiltWorkerFactory`); WorkManager's
       default `androidx.startup` initializer is disabled in the manifest so Hilt can
       construct `SyncWorker` — required whenever a `@HiltWorker` is introduced.
@@ -1017,10 +1009,8 @@ Phone side (this repo, package `data/sync/`):
 - [x] Scale weigh-ins: `ScaleWeighInLedgerRepository.kt`/`ScaleWeighInSyncApi.kt`/
       `ScaleWeighInSyncWorker.kt`, hooked into `BleScaleManager.maybeSaveWeighIn()`.
       Build-verified; not yet tested against a live weigh-in + server round-trip.
-- [x] All three sync workers (sessions/readiness/scale) now have a matching 4-hourly
-      periodic durability net (`ensurePeriodic()`, scheduled together in
-      `MyGymApp.onCreate()`) — added once it became clear the server would be offline for
-      multi-day stretches during its own development, not just brief outages.
+- [x] `AppOpenSync` — durability net at app open for all five queues (Phase 219; replaced
+      the 4-hourly periodic workers).
 - [x] "Invia" (Options) now backfills and resends all four record
       types in one action — `OptionsViewModel.resyncAll()` re-enqueues every session,
       readiness event, scale weigh-in, and still-on-disk `.ecg` file regardless of prior

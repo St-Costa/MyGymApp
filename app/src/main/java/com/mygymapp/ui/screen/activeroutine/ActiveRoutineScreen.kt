@@ -703,7 +703,7 @@ private fun SupersetExerciseEntry(exercise: ActiveExerciseUi) {
     }
 }
 
-/** "+14%T +3%RM" — tonnage and 1RM change, each rounded to whole percent, each colored by its own sign. */
+/** "+14%T +3%RM" — tonnage and 1RM change, each rounded to whole percent, each colored by its own sign (grey at 0%). */
 @Composable
 private fun TonnageAndRmChange(
     tonnageChangePct: Double,
@@ -722,6 +722,12 @@ private fun TonnageAndRmChange(
     // a stray 4-digit value can never wrap the fixed-width column into an unreadable smear.
     fun pctText(pct: Double): String =
         if (kotlin.math.abs(pct) >= 1000.0) ">999% " else "%.0f%% ".format(kotlin.math.abs(pct))
+    val unchangedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    fun changeColor(pct: Double): Color = when (displayedChangeSign(pct)) {
+        1 -> GitgraphGreen
+        -1 -> GitgraphRed
+        else -> unchangedColor
+    }
     Column(horizontalAlignment = Alignment.End) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -729,7 +735,7 @@ private fun TonnageAndRmChange(
                 style = style,
                 fontFamily = JetBrainsMono,
                 textAlign = TextAlign.End,
-                color = if (tonnageChangePct > 0) GitgraphGreen else GitgraphRed,
+                color = changeColor(tonnageChangePct),
                 modifier = Modifier.width(numberWidth),
             )
             Text(
@@ -737,7 +743,7 @@ private fun TonnageAndRmChange(
                 style = style,
                 fontFamily = JetBrainsMono,
                 textAlign = TextAlign.Start,
-                color = if (tonnageChangePct > 0) GitgraphGreen else GitgraphRed,
+                color = changeColor(tonnageChangePct),
                 modifier = Modifier.width(labelWidth),
             )
         }
@@ -748,7 +754,7 @@ private fun TonnageAndRmChange(
                     style = style,
                     fontFamily = JetBrainsMono,
                     textAlign = TextAlign.End,
-                    color = if (rmChangePct > 0) GitgraphGreen else GitgraphRed,
+                    color = changeColor(rmChangePct),
                     modifier = Modifier.width(numberWidth),
                 )
                 Text(
@@ -756,7 +762,7 @@ private fun TonnageAndRmChange(
                     style = style,
                     fontFamily = JetBrainsMono,
                     textAlign = TextAlign.Start,
-                    color = if (rmChangePct > 0) GitgraphGreen else GitgraphRed,
+                    color = changeColor(rmChangePct),
                     modifier = Modifier.width(labelWidth),
                 )
             }

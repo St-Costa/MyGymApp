@@ -93,7 +93,7 @@ Every screen has one ViewModel (same package). A few non-obvious collaborators:
 |---|---|---|
 | `MainViewModel` | `HomeStateLoader`, WorkoutRepository, DataChangedSignal | Thin: exposes `HomeStateLoader.state` (+ debug-seed flag), runs boot maintenance. The home state (gitgraph rows + schedule row) is built by the `@Singleton` `HomeStateLoader`, kicked from `MyGymApp.onCreate` so it overlaps Activity/Compose creation; emits in two phases (history rows first, current-week outcomes ~a beat later) only on the first cold load. History rows come from the `_gitgraph.yaml` cache (see [STORAGE.md](STORAGE.md#home-gitgraph-cache-history_gitgraphyaml)). |
 | `ActiveRoutineViewModel` | WorkoutRepository, RoutineRepository, ExerciseRepository, PolarManager, PowerliftingScheduleRepository, session/ECG sync ledgers | Starts/stops ECG recording + HR series capture; registers + enqueues the session |
-| `SessionProgressViewModel` | WorkoutRepository, PolarManager, HealthConnectStepsReader, session sync ledger, BackupVerifier | Post-workout charts and backup round-trip report |
+| `SessionProgressViewModel` | WorkoutRepository, PolarManager, HealthConnectStepsReader, session sync ledger | Post-workout charts and session delivery receipt |
 | `HeartRateViewModel` | PolarManager, UserProfileRepository, CardioTrendLoader | Combines ~9 PolarManager StateFlows for the Heart Rate screen |
 | `HeartRateBarViewModel` | PolarManager | Lightweight VM for the in-workout HR/recovery bar |
 

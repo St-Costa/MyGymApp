@@ -1,10 +1,16 @@
 package com.mygymapp.data.sync
 
+import com.mygymapp.data.parser.MarkdownParser
 import java.io.File
 import java.io.IOException
+import java.time.LocalDate
 
 /** Maps local durable files to the paths used by the server manifest. */
-internal fun collectBackupInventory(root: File, ecgRows: List<EcgSyncLedgerEntry>): List<BackupLocalRecord> {
+internal fun collectBackupInventory(
+    root: File,
+    ecgRows: List<EcgSyncLedgerEntry>,
+    today: LocalDate = LocalDate.now(),
+): List<BackupLocalRecord> {
     val records = mutableListOf<BackupLocalRecord>()
     fun list(dir: File): List<File> = if (!dir.exists()) emptyList() else
         (dir.listFiles() ?: throw IOException("Cannot list ${dir.name}")).toList()
@@ -20,7 +26,8 @@ internal fun collectBackupInventory(root: File, ecgRows: List<EcgSyncLedgerEntry
     val history = File(root, "history")
     walk(history).filter { file ->
         file.isFile && file.extension == "md" &&
-            file.relativeTo(history).invariantSeparatorsPath.split('/').none { it.startsWith('_') }
+            file.relativeTo(history).invariantSeparatorsPath.split('/').none { it.startsWith('_') } &&
+            !isSessionStillOpen(file, today)
     }.forEach { file ->
         records += BackupLocalRecord(
             BackupRecordType.SESSION, file.relativeTo(history).invariantSeparatorsPath,
@@ -48,4 +55,17 @@ internal fun collectBackupInventory(root: File, ecgRows: List<EcgSyncLedgerEntry
     val absence = File(root, "history/_absences.yaml")
     if (absence.isFile) records += BackupLocalRecord(BackupRecordType.OTHER, "history/_absences.yaml", "", absence)
     return records.sortedBy { it.relPath }
+}
+
+/**
+ * A workout in progress, or finished but not registered yet (no RPE). Repairing it would put
+ * a partial copy on the server without a ledger baseline, and the real end-of-session upload
+ * would then be rejected as a conflict. Only recent files are read: old sessions predate the
+ * RPE field and are complete without it.
+ */
+internal fun isSessionStillOpen(file: File, today: LocalDate): Boolean {
+    val date = runCatching { LocalDate.parse(file.name.take(10)) }.getOrNull() ?: return false
+    if (date.isBefore(today.minusDays(1))) return false
+    val fields = runCatching { MarkdownParser.parse(file.readText()).frontmatter }.getOrNull() ?: return false
+    return fields["completedAt"]?.toString().isNullOrBlank() || fields["sessionRpe"] == null
 }

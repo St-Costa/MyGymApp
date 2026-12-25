@@ -98,11 +98,9 @@ sealed interface BackupVerifyOutcome {
 }
 
 /**
- * Terminal verify-box content, shared by Options ("Verifica backup") and the
- * end-of-session summary (ISM-25/26): exactly one of error/report is ever set
- * (HardFail → error, Done → report). Callers clear `running`/`progress`
- * alongside. Pure so both boxes stay in sync by construction instead of by
- * two copies of the same `when` drifting apart.
+ * Terminal verify-box content for Options ("Verify & Repair", ISM-25/26): exactly one of
+ * error/report is ever set (HardFail → error, Done → report). Callers clear
+ * `running`/`progress` alongside.
  */
 fun backupVerifyOutcomeBox(outcome: BackupVerifyOutcome): Pair<String?, BackupVerifyReport?> =
     when (outcome) {
@@ -122,6 +120,7 @@ class BackupVerifier @Inject constructor(
     private val healthProbe: SyncHealthProbe,
     private val ecgLedger: EcgSyncLedgerRepository,
     private val repairApi: BackupRepairApi,
+    private val checkStatus: BackupCheckStatusRepository,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) {
     private companion object {
@@ -346,6 +345,7 @@ class BackupVerifier @Inject constructor(
                     elapsedMs = System.currentTimeMillis() - startedAt, bytesUploaded = bytesUploaded,
                 )
                 appLogger.i(TAG, "Backup ${if (repair) "repair" else "check"}: local=${records.size}, attempted=$attempted, repaired=$repaired, errors=${errors.size}, elapsedMs=${report.elapsedMs}, bytes=$bytesUploaded")
+                checkStatus.record(problems = errors.size)
                 BackupVerifyOutcome.Done(report)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

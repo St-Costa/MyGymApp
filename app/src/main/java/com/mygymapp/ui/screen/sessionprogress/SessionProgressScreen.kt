@@ -105,14 +105,6 @@ fun SessionProgressScreen(
                     durationMs = uiState.syncDurationMs,
                     serverStatus = uiState.syncServerStatus,
                 )
-                if (justCompleted) {
-                    com.mygymapp.ui.components.BackupVerifyBox(
-                        running = uiState.backupVerifyRunning,
-                        progressText = uiState.backupVerifyProgress,
-                        error = uiState.backupVerifyError,
-                        report = uiState.backupVerifyReport,
-                    )
-                }
                 if (uiState.polarDrops.hadDrops) {
                     PolarConnectionBox(uiState.polarDrops)
                 }
@@ -311,13 +303,13 @@ internal fun SyncStatusBox(
         SessionSyncStatus.FAILED -> Spec(
             Icons.Default.Error,
             "Server upload failed",
-            "Will be retried automatically in the background.",
+            "Still saved on this phone. Retried now and when you next open the app.",
             MaterialTheme.colorScheme.error,
         )
         SessionSyncStatus.PENDING -> Spec(
             null,
             "Uploading to server…",
-            "Wait a few seconds.",
+            "You can leave this screen: it continues in the background.",
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SessionSyncStatus.SYNC_OFF -> Spec(

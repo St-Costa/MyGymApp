@@ -5,11 +5,9 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mygymapp.BuildConfig
@@ -66,7 +64,6 @@ class EcgSyncWorker @AssistedInject constructor(
     companion object {
         private const val TAG = "EcgSyncWorker"
         private const val UNIQUE_EXPEDITED_NAME = "ecg-sync-expedited"
-        private const val UNIQUE_PERIODIC_NAME = "ecg-sync-periodic"
         private const val MAX_AGE_DAYS = 30
 
         /** Exposed so the Options screen can observe completion and refresh its status line. */
@@ -85,7 +82,7 @@ class EcgSyncWorker @AssistedInject constructor(
         }
 
         // See docs/SYNC.md §1.5 + [shouldSyncRun]. Toggle OFF ⇒ only a forced run drains
-        // the queue (session finalize / manual send); periodic net is a no-op. The age-cap
+        // the queue (session finalize / manual send); the app-open pass is a no-op. The age-cap
         // sweep above is deliberately *outside* this gate — stale .ecg files must be pruned
         // whatever the toggle says.
         val force = inputData.getBoolean(SYNC_FORCE_KEY, false)
@@ -100,7 +97,7 @@ class EcgSyncWorker @AssistedInject constructor(
         if (pending.isEmpty()) return@withContext Result.success()
 
         val preflight = healthProbe.check(serverUrl, token)
-        if (!preflight.available) return@withContext Result.retry()
+        if (!preflight.available) return@withContext retryOrWaitForNextOpen()
 
         var anyFailure = false
         for (entry in pending) {
@@ -108,7 +105,7 @@ class EcgSyncWorker @AssistedInject constructor(
             if (!file.exists()) {
                 // The raw is gone: it can never come back (recording ends at finalize,
                 // ghost-sweep/prune/hand-delete took the session with it). Dead-letter
-                // instead of markFailed + retry forever on the 4h period.
+                // instead of markFailed + retry at every app open.
                 val reason = if (workoutRepository.sessionFileExists(entry.sessionId)) {
                     "ecg file missing, session kept"
                 } else {
@@ -158,7 +155,7 @@ class EcgSyncWorker @AssistedInject constructor(
             }
         }
 
-        if (anyFailure || ledger.getPending().isNotEmpty()) Result.retry() else Result.success()
+        if (anyFailure || ledger.getPending().isNotEmpty()) retryOrWaitForNextOpen() else Result.success()
     }
 
     object Scheduler {
@@ -168,28 +165,18 @@ class EcgSyncWorker @AssistedInject constructor(
 
         /** [force] `true` bypasses the "Sincronizzazione attiva" toggle for this run —
          *  session finalize / manual send only. (The age-cap sweep in doWork() ignores it.) */
-        fun runExpedited(context: Context, force: Boolean = false) {
+        fun runExpedited(context: Context, force: Boolean = false, restart: Boolean = false): Operation {
             val request = OneTimeWorkRequestBuilder<EcgSyncWorker>()
                 .setConstraints(constraints)
                 .setInputData(androidx.work.workDataOf(SYNC_FORCE_KEY to force))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context)
+            return WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     UNIQUE_EXPEDITED_NAME,
-                    if (force) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+                    sendWorkPolicy(force, restart),
                     request,
                 )
-        }
-
-        /** Durability net — see [ReadinessSyncWorker.Scheduler.ensurePeriodic] for the reasoning. */
-        fun ensurePeriodic(context: Context) {
-            val request = PeriodicWorkRequestBuilder<EcgSyncWorker>(4, TimeUnit.HOURS)
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
-            WorkManager.getInstance(context)
-                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
 }

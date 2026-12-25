@@ -2,6 +2,7 @@ package com.mygymapp.data.sync
 
 import java.io.File
 import java.nio.file.Files
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -28,6 +29,26 @@ class BackupInventoryTest {
         assertEquals(BackupRecordType.ECG, records["ecg/e1.ecg"])
         assertEquals(BackupRecordType.OTHER, records["history/_absences.yaml"])
         assertFalse(records.containsKey("_stats/derived.md"))
+    }
+
+    @Test fun `a session still open is left to the end-of-session upload`() {
+        val root = Files.createTempDirectory("backup-inventory").toFile()
+        val today = LocalDate.of(2026, 12, 25)
+        fun session(name: String, completedAt: String, rpe: Int?) =
+            File(root, "history/2026/12/$name.md").apply { parentFile!!.mkdirs() }.writeText(
+                "---\nid: \"x\"\ncompletedAt: \"$completedAt\"\n" + (rpe?.let { "sessionRpe: $it\n" } ?: "") + "---\n",
+            )
+        session("2026-12-25_rt-1_running", "", null)
+        session("2026-12-24_rt-1_unregistered", "2026-12-24T23:59:00", null)
+        session("2026-12-25_rt-1_registered", "2026-12-25T09:00:00", 6)
+        session("2026-12-01_rt-1_legacy", "2026-12-01T09:00:00", null)
+
+        val paths = collectBackupInventory(root, emptyList(), today).map { it.relPath }
+
+        assertEquals(
+            listOf("2026/12/2026-12-01_rt-1_legacy.md", "2026/12/2026-12-25_rt-1_registered.md"),
+            paths,
+        )
     }
 
     @Test fun `ecg ledger cannot make verification read outside data root`() {
