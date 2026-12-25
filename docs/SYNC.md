@@ -335,7 +335,8 @@ than inventing a new one):
 
 URL + token stored encrypted at rest (`EncryptedSharedPreferences`, `sync_config_enc`,
 Keystore AES256 — the pre-Phase-107 plaintext `sync_config` file is migrated once, then
-deleted) — same sensitivity tier as the old `user_profile` prefs, documented in
+deleted; an encrypted file whose Keystore key is gone is recreated from the plaintext fallback,
+Phase 220) — same sensitivity tier as the old `user_profile` prefs, documented in
 STORAGE.md's SharedPreferences table. Every API validates/normalizes the URL via
 `SyncUrlValidator` and builds request URLs inside the `try`, so a typo'd URL is a clean
 `Failure`, never a thrown `IllegalArgumentException` out of a worker.

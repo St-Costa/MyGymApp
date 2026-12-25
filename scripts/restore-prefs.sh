@@ -7,11 +7,10 @@
 # The app is force-stopped afterwards because SharedPreferences are cached in
 # memory — without the restart the running process would keep serving stale values.
 #
-# Caveat: after a FULL uninstall (not `adb install -r`) the Android Keystore keys are
-# gone, so the restored sync_config_enc.xml can no longer be decrypted. In that case
-# re-enter the server URL + token by hand in Options; everything else (powerlifting
-# schedule, paired devices) comes back. The user profile needs no restore at all — it
-# lives in gymdata/exercises/_settings.md since Phase 118.
+# sync_config_enc.xml is never restored: its Keystore key dies with an uninstall, and a file
+# without its key can never be read again. If the server config is gone, re-enter URL + token in
+# Options; everything else (powerlifting schedule, paired devices) comes back. The user
+# profile needs no restore: it lives in gymdata/exercises/_settings.md since Phase 118.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -39,7 +38,13 @@ tar -tf "$backup_file" | head -20
 
 echo "==> Restoring shared_prefs from $backup_file"
 adb shell run-as "$APP_ID" mkdir -p /data/data/"$APP_ID"/shared_prefs
-adb shell run-as "$APP_ID" tar -xf - -C /data/data/"$APP_ID"/shared_prefs < "$backup_file"
+filtered_tar="$(mktemp)"
+trap 'rm -f "$filtered_tar"' EXIT
+cp "$backup_file" "$filtered_tar"
+if tar -tf "$filtered_tar" | grep -qx './sync_config_enc.xml'; then
+  tar --delete -f "$filtered_tar" ./sync_config_enc.xml
+fi
+adb shell run-as "$APP_ID" tar -xf - -C /data/data/"$APP_ID"/shared_prefs < "$filtered_tar"
 
 echo "==> Force-stopping $APP_ID so restored prefs take effect"
 adb shell am force-stop "$APP_ID"

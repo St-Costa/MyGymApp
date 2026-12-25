@@ -22,8 +22,8 @@ import javax.inject.Singleton
  *
  * First-run migration: values from the legacy plaintext `sync_config` file (pre-Phase 107)
  * are copied into the encrypted store once, then the legacy file is deleted. If the
- * Keystore is unusable (rare, broken hardware keystore), it falls back to the plaintext
- * file with a logged warning rather than bricking sync configuration.
+ * Keystore is unusable, it falls back to the plaintext file with a logged error rather than
+ * bricking sync configuration; the next launch tries to move back to the encrypted store.
  */
 @Singleton
 class SyncConfigRepository @Inject constructor(
@@ -39,43 +39,49 @@ class SyncConfigRepository @Inject constructor(
     private val prefs: SharedPreferences = openStore(context)
 
     private fun openStore(context: Context): SharedPreferences {
+        val plain = context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE)
+        val encrypted = try {
+            openEncrypted(context)
+        } catch (e: Exception) {
+            // Typical cause: the file was restored after an uninstall, which destroys its
+            // Keystore key. It can never be read again, so replace it. Only when the plaintext
+            // copy holds the config, though: the failure could also be a temporary Keystore one.
+            if (!plain.hasServerConfig()) {
+                appLogger.e(TAG, "Encrypted store unavailable, using plaintext fallback", e)
+                return plain
+            }
+            appLogger.w(TAG, "Encrypted store unreadable (${e.javaClass.simpleName}), recreating it")
+            try {
+                context.deleteSharedPreferences(STORE_NAME)
+                openEncrypted(context)
+            } catch (e2: Exception) {
+                appLogger.e(TAG, "Encrypted store unavailable, using plaintext fallback", e2)
+                return plain
+            }
+        }
         return try {
-            val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-            val encrypted = EncryptedSharedPreferences.create(
-                STORE_NAME,
-                masterKeyAlias,
-                context,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-            migrateLegacyIfNeeded(context, encrypted)
+            if (!encrypted.contains("serverUrl") && plain.all.isNotEmpty()) {
+                if (!copySyncConfig(plain, encrypted)) {
+                    appLogger.e(TAG, "Could not write the encrypted store, using plaintext fallback")
+                    return plain
+                }
+                appLogger.i(TAG, "Migrated sync config to the encrypted store")
+            }
+            context.deleteSharedPreferences(LEGACY_NAME)
             encrypted
         } catch (e: Exception) {
-            // Broken keystore: stay functional on plaintext rather than losing sync config.
             appLogger.e(TAG, "Encrypted store unavailable, using plaintext fallback", e)
-            context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE)
+            plain
         }
     }
 
-    private fun migrateLegacyIfNeeded(context: Context, encrypted: SharedPreferences) {
-        if (encrypted.contains("serverUrl")) return // already migrated (or already in use)
-        val legacy = context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE)
-        val url = legacy.getString("serverUrl", "")
-        val token = legacy.getString("bearerToken", "")
-        if (url.isNullOrBlank() && token.isNullOrBlank() && !legacy.contains("enabled")) {
-            // Nothing was ever configured — still delete the empty legacy file if present.
-            context.deleteSharedPreferences(LEGACY_NAME)
-            return
-        }
-        encrypted.edit {
-            putString("serverUrl", url ?: "")
-            putString("bearerToken", token ?: "")
-            putBoolean("enabled", legacy.getBoolean("enabled", false))
-            putString("tarballManifestSha", legacy.getString("tarballManifestSha", "") ?: "")
-        }
-        context.deleteSharedPreferences(LEGACY_NAME)
-        appLogger.i(TAG, "Migrated sync config to the encrypted store")
-    }
+    private fun openEncrypted(context: Context): SharedPreferences = EncryptedSharedPreferences.create(
+        STORE_NAME,
+        MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
+        context,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
 
     /** Tailscale Serve hostname, e.g. `https://gym-server.tailnet-name.ts.net`. No trailing slash. */
     fun serverUrl(): String = prefs.getString("serverUrl", "") ?: ""
@@ -110,4 +116,25 @@ class SyncConfigRepository @Inject constructor(
 
     /** True once both fields are non-blank — the minimum to attempt a send, regardless of [isEnabled]. */
     fun isConfigured(): Boolean = serverUrl().isNotBlank() && bearerToken().isNotBlank()
+}
+
+internal fun SharedPreferences.hasServerConfig(): Boolean =
+    !getString("serverUrl", "").isNullOrBlank() && !getString("bearerToken", "").isNullOrBlank()
+
+/**
+ * Copies the sync config and reads it back. `false` means [from] is still the only good copy
+ * and must not be deleted.
+ */
+internal fun copySyncConfig(from: SharedPreferences, to: SharedPreferences): Boolean {
+    val url = from.getString("serverUrl", "") ?: ""
+    val token = from.getString("bearerToken", "") ?: ""
+    val enabled = from.getBoolean("enabled", false)
+    val written = to.edit()
+        .putString("serverUrl", url)
+        .putString("bearerToken", token)
+        .putBoolean("enabled", enabled)
+        .putString("tarballManifestSha", from.getString("tarballManifestSha", "") ?: "")
+        .commit()
+    return written && to.getString("serverUrl", null) == url &&
+        to.getString("bearerToken", null) == token && to.getBoolean("enabled", !enabled) == enabled
 }
