@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import android.content.Intent
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -44,7 +42,7 @@ import com.mygymapp.ui.components.CollapsibleAutoSaveDescription
 import com.mygymapp.ui.components.FullscreenLoading
 import com.mygymapp.ui.components.HeartRateBar
 import com.mygymapp.ui.components.MediaPreview
-import com.mygymapp.ui.components.TempoBoxesRowWidth
+import com.mygymapp.ui.components.StopwatchBox
 import com.mygymapp.ui.service.StopwatchService
 import com.mygymapp.ui.theme.OnSkipped
 import com.mygymapp.ui.theme.SkippedColor
@@ -137,25 +135,13 @@ fun StretchExerciseScreen(
                 // Countdown timer display — runs down the set duration and loops
                 // automatically at zero (StopwatchService buzzes: every 30s in-loop,
                 // three times fast on each loop completion). Red in the last 5s.
-                val remaining = uiState.remainingSeconds
-                val formatted = remember(remaining) { "%02d:%02d".format(remaining / 60, remaining % 60) }
-                Text(
-                    text = formatted,
-                    style = MaterialTheme.typography.displayMedium,
-                    textAlign = TextAlign.Center,
-                    color = when {
-                        uiState.isStopwatchRunning && remaining <= 5 -> MaterialTheme.colorScheme.error
-                        uiState.isStopwatchRunning -> MaterialTheme.colorScheme.secondary
-                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                // Countdown button — the duration travels to StopwatchService so the
-                // loop (and its buzzes) keeps running with the screen off.
+                // The duration travels to StopwatchService so the loop (and its buzzes) keeps
+                // running with the screen off.
                 val context = LocalContext.current
-                // Same effective width as the 4 Poliquin boxes (4×52dp + gaps).
-                Button(
-                    onClick = {
+                StopwatchBox(
+                    remainingSeconds = uiState.remainingSeconds,
+                    isRunning = uiState.isStopwatchRunning,
+                    onToggle = {
                         val wasRunning = uiState.isStopwatchRunning
                         viewModel.toggleStopwatch()
                         val intent = Intent(context, StopwatchService::class.java).apply {
@@ -177,18 +163,9 @@ fun StretchExerciseScreen(
                             context.startForegroundService(intent)
                         }
                     },
-                    modifier = Modifier.width(TempoBoxesRowWidth).align(Alignment.CenterHorizontally),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (uiState.isStopwatchRunning)
-                            MaterialTheme.colorScheme.error
-                        else
-                            MaterialTheme.colorScheme.secondary,
-                    ),
-                ) {
-                    com.mygymapp.ui.components.ActionButtonText(
-                        if (uiState.isStopwatchRunning) "STOP" else "START"
-                    )
-                }
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    timeStyle = MaterialTheme.typography.displayMedium,
+                )
 
                 // Sets
                 Text("Sets", style = MaterialTheme.typography.titleLarge)
@@ -222,11 +199,17 @@ fun StretchExerciseScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { viewModel.addSet() }) {
+                    // Grey: secondary actions, they must not compete with COMPLETE.
+                    val setActionColors = ButtonDefaults.textButtonColors(contentColor = SkippedColor)
+                    TextButton(onClick = { viewModel.addSet() }, colors = setActionColors) {
                         Text("+ Add set")
                     }
                     val removable = uiState.sets.size > 1 && uiState.sets.lastOrNull()?.done == false
-                    TextButton(onClick = { viewModel.removeLastSet() }, enabled = removable) {
+                    TextButton(
+                        onClick = { viewModel.removeLastSet() },
+                        enabled = removable,
+                        colors = setActionColors,
+                    ) {
                         Text("- Remove")
                     }
                 }

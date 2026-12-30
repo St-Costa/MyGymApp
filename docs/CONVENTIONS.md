@@ -313,6 +313,8 @@ The on-screen `MM:SS` is display
 only, driven by the pure [`StretchCountdown`](../app/src/main/java/com/mygymapp/ui/screen/stretchexercise/StretchCountdown.kt)
 state machine (`tick()` returns the loop-completion flag; sets stay manual checkboxes —
 a finished loop never auto-marks a set). Timer goes red in the last 5s.
+Both screens draw time and START/STOP through the shared `StopwatchBox` (grey border,
+narrower than the screen): don't lay the button out separately from its timer.
 
 ## Polar disposables
 

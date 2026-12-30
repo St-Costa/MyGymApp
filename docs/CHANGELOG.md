@@ -2,6 +2,10 @@
 
 Historical phase log. The most recent commits live in `git log` — this file captures the high-level milestones and the intent behind them.
 
+## Phase 221 — Riquadro cronometro e range rep simmetrico nei superset
+
+Nelle schermate stretching e superset il cronometro e il suo START/STOP stanno in un riquadro con bordo grigio, più stretto dello schermo, così si capisce a cosa si riferisce il pulsante (`StopwatchBox`, condiviso dalle due schermate). Nei superset, per gli esercizi con sole rep (corpo libero), range e counter sono affiancati in due metà uguali e con lo stesso corpo testo; con rep e peso il range resta centrato sopra, come nella schermata dell'esercizio singolo, che non cambia. "+ Add set" e "- Remove" sono grigi. Solo layout, nessun test nuovo. Suite verde (JDK 21).
+
 ## Phase 220 — Archivio cifrato del server ricreato dopo una reinstallazione
 
 Dal 10/10/2026 indirizzo e token del server erano salvati in chiaro: la rigenerazione del baseline profile aveva disinstallato l'app (cancellando la chiave Keystore) e `restore-prefs.sh` aveva rimesso il vecchio `sync_config_enc.xml`, ormai illeggibile. L'app ripiegava sul file in chiaro a ogni avvio senza mai rimuovere quello rotto. Ora `SyncConfigRepository` lo elimina e lo ricrea dal file in chiaro, che cancella solo dopo aver riletto i valori copiati; se il file in chiaro non contiene la configurazione non elimina nulla, perché l'errore potrebbe essere temporaneo. `restore-prefs.sh` non ripristina più il file cifrato. Test su copia e casi di errore.

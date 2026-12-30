@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -53,8 +52,8 @@ import com.mygymapp.ui.components.HeartRateBar
 import com.mygymapp.ui.components.MediaPreview
 import com.mygymapp.ui.components.PrBadge
 import com.mygymapp.ui.components.ScrollPickerInput
+import com.mygymapp.ui.components.StopwatchBox
 import com.mygymapp.ui.components.TempoAnimation
-import com.mygymapp.ui.components.TempoBoxesRowWidth
 import com.mygymapp.ui.service.StopwatchService
 import com.mygymapp.ui.theme.ForzaColor
 import com.mygymapp.ui.theme.OnSkipped
@@ -194,28 +193,12 @@ fun SupersetScreen(
                 // each loop completion). Red in the last 5s.
                 val hasStretch = uiState.members.any { it.exercise.type == ExerciseType.STRETCH }
                 if (hasStretch) {
-                    val remaining = uiState.remainingSeconds
-                    val formatted = remember(remaining) {
-                        "%02d:%02d".format(remaining / 60, remaining % 60)
-                    }
-                    Text(
-                        text = formatted,
-                        style = MaterialTheme.typography.displaySmall,
-                        textAlign = TextAlign.Center,
-                        color = when {
-                            uiState.isStopwatchRunning && remaining <= 5 -> MaterialTheme.colorScheme.error
-                            uiState.isStopwatchRunning -> MaterialTheme.colorScheme.secondary
-                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    // Countdown button — the duration travels to StopwatchService so the
-                    // loop (and its buzzes) keeps running with the screen off. Same as the
-                    // standalone stretch screen: no `Xs · loop N` caption, the big mm:ss
-                    // above is enough. Same effective width as the 4 Poliquin boxes above
-                    // (4×52dp + gaps) so the two line up.
-                    Button(
-                        onClick = {
+                    // The duration travels to StopwatchService so the loop (and its buzzes)
+                    // keeps running with the screen off.
+                    StopwatchBox(
+                        remainingSeconds = uiState.remainingSeconds,
+                        isRunning = uiState.isStopwatchRunning,
+                        onToggle = {
                             val wasRunning = uiState.isStopwatchRunning
                             viewModel.toggleStopwatch()
                             val svcIntent = Intent(context, StopwatchService::class.java).apply {
@@ -229,16 +212,8 @@ fun SupersetScreen(
                             }
                             if (wasRunning) context.startService(svcIntent) else context.startForegroundService(svcIntent)
                         },
-                        modifier = Modifier.width(TempoBoxesRowWidth).align(Alignment.CenterHorizontally),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (uiState.isStopwatchRunning)
-                                MaterialTheme.colorScheme.error
-                            else
-                                MaterialTheme.colorScheme.secondary,
-                        ),
-                    ) {
-                        com.mygymapp.ui.components.ActionButtonText(if (uiState.isStopwatchRunning) "STOP" else "START")
-                    }
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.primary, thickness = 1.dp)
@@ -504,23 +479,34 @@ private fun SupersetSetItem(
 
             when (setUi.exerciseType) {
                 ExerciseType.FORZA -> {
-                    // Rep-range header, centered — same as the single-exercise screen. The old
-                    // per-column "range | Kg/Assist." labels are gone: the pickers below are
-                    // self-evident.
+                    // With a weight picker: range centered above the pickers, same as the
+                    // single-exercise screen. Reps only (bodyweight): range and counter sit
+                    // side by side in two equal halves, with the same text size.
                     val rangeLabel = if (repRangeMin > 0 && repRangeMax > 0) {
                         "$repRangeMin - $repRangeMax"
                     } else "Reps"
-                    Text(
-                        text = rangeLabel,
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center,
-                    )
+                    if (!isBodyweight) {
+                        Text(
+                            text = rangeLabel,
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (isBodyweight) {
+                            Text(
+                                text = rangeLabel,
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                            )
+                        }
                         // Reps picker — tap by 1, long-press by 5 (same repeat behavior as weight).
                         ScrollPickerInput(
                             value = setUi.reps,

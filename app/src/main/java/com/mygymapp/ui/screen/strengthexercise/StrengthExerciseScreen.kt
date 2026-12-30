@@ -319,12 +319,18 @@ fun StrengthExerciseScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    TextButton(onClick = { viewModel.addSet() }) {
+                    // Grey: secondary actions, they must not compete with COMPLETE.
+                    val setActionColors = ButtonDefaults.textButtonColors(contentColor = SkippedColor)
+                    TextButton(onClick = { viewModel.addSet() }, colors = setActionColors) {
                         Text("+ Add set")
                     }
                     val removable = uiState.sets.size > 1 &&
                         uiState.sets.lastOrNull()?.let { !it.repsTouched && !it.weightTouched } == true
-                    TextButton(onClick = { viewModel.removeLastSet() }, enabled = removable) {
+                    TextButton(
+                        onClick = { viewModel.removeLastSet() },
+                        enabled = removable,
+                        colors = setActionColors,
+                    ) {
                         Text("- Remove")
                     }
                 }
